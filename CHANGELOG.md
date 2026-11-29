@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.0] - 2026-11-29
+
+### Added
+- Cultivation Reports workspace with date, batch, and process filters, text search, and paginated activity history.
+- Summaries of recorded harvest weights, linked batches, and sensor coverage, with expandable activity and sensor details.
+- CSV export of all matching server records for spreadsheet reporting.
+
 ## [1.3.0] - 2026-11-01
 
 ### Added

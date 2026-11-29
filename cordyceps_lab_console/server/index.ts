@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { prisma } from './db'
+import { cultivationReport } from './cultivation-report'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3001)
@@ -232,6 +233,8 @@ app.get('/api/activities', async (_req, res, next) => {
     next(error)
   }
 })
+
+app.get('/api/reports/cultivation', cultivationReport)
 
 app.get('/api/lab-scan', async (req, res, next) => {
   try {

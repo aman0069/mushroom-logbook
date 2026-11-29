@@ -2,8 +2,9 @@ import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowRightLeft, Beaker, CalendarDays, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Plus, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Trash2, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRightLeft, Beaker, CalendarDays, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Plus, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Trash2, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
 import F43Console from './F43Console'
+import { apiUrl, readJson } from './api'
 
 type Batch = {
   id: string
@@ -135,7 +136,6 @@ const requestId = () => {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-const apiUrl = (path: string) => `api/${path.replace(/^\//, '')}`
 const pendingActivitiesKey = 'cordyceps.pendingActivities'
 const settingsKey = 'cordyceps.labSettings'
 
@@ -204,22 +204,6 @@ function loadSettings(): AppSettings {
   } catch {
     return defaultSettings
   }
-}
-
-async function readJson<T>(response: Response, endpoint: string): Promise<T> {
-  const body = await response.text()
-  let payload: unknown
-  try {
-    payload = JSON.parse(body)
-  } catch {
-    const preview = body.replace(/\s+/g, ' ').trim().slice(0, 160)
-    throw new Error(`${endpoint} returned invalid JSON (${response.status}): ${preview || 'empty response'}`)
-  }
-  if (!response.ok) {
-    const message = payload && typeof payload === 'object' && 'error' in payload ? String(payload.error) : `HTTP ${response.status}`
-    throw new Error(`${endpoint} failed: ${message}`)
-  }
-  return payload as T
 }
 
 function App() {
@@ -588,7 +572,9 @@ function App() {
       <div className="mx-auto max-w-7xl p-4 sm:p-6">
         <header className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
           <div><p className="text-xs uppercase tracking-[0.25em] text-emerald-700">Cordyceps Lab</p><h1 className="mt-2 text-2xl font-semibold text-slate-900">Cultivation logbook</h1></div>
-          <div className="flex flex-wrap items-center gap-2"><button onClick={() => setAppMode('f43')} className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-50 px-4 font-semibold text-amber-900 hover:bg-amber-100"><FlaskConical className="h-5 w-5" /> F43 Lab Console</button><button onClick={() => { void refresh().catch(() => undefined) }} disabled={dataStatus === 'loading'} aria-label="Refresh API records" title="Refresh API records" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${dataStatus === 'loading' ? 'animate-spin' : ''}`} /> Refresh</button><button onClick={() => setShowConfig(true)} aria-label="Config" title="Config" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700"><Settings className="h-5 w-5" /> Config</button>{currentTab.process && <button onClick={() => openActivity(currentTab.process!)} className="flex min-h-12 items-center gap-2 rounded-lg bg-emerald-700 px-4 font-semibold text-white"><ClipboardList className="h-5 w-5" /> Log {currentTab.label}</button>}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a href="#reports" className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-400/10 px-4 font-semibold text-amber-200 hover:bg-amber-400/20"><ChartNoAxesCombined className="h-5 w-5" aria-hidden="true" /> Reports</a>
+            <button onClick={() => setAppMode('f43')} className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-50 px-4 font-semibold text-amber-900 hover:bg-amber-100"><FlaskConical className="h-5 w-5" /> F43 Lab Console</button><button onClick={() => { void refresh().catch(() => undefined) }} disabled={dataStatus === 'loading'} aria-label="Refresh API records" title="Refresh API records" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${dataStatus === 'loading' ? 'animate-spin' : ''}`} /> Refresh</button><button onClick={() => setShowConfig(true)} aria-label="Config" title="Config" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700"><Settings className="h-5 w-5" /> Config</button>{currentTab.process && <button onClick={() => openActivity(currentTab.process!)} className="flex min-h-12 items-center gap-2 rounded-lg bg-emerald-700 px-4 font-semibold text-white"><ClipboardList className="h-5 w-5" /> Log {currentTab.label}</button>}</div>
         </header>
 
         <nav aria-label="Cultivation process" role="tablist" className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

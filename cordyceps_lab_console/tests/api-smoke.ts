@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, rmSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
+import { PrismaClient } from '@prisma/client'
 
 const databasePath = path.resolve('.tmp-api-smoke.db')
 const port = '3123'
@@ -27,6 +28,65 @@ async function waitForHealth() {
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
   throw new Error('API did not become healthy')
+}
+
+async function checkCultivationReport(batchId: string) {
+  const prisma = new PrismaClient({ datasourceUrl: `file:${databasePath}` })
+  const activityDateTime = new Date('2025-05-11T08:00:00Z')
+  const reportUrl = `http://127.0.0.1:${port}/api/reports/cultivation`
+  try {
+    await prisma.activityLog.createMany({
+      data: Array.from({ length: 102 }, (_, index) => ({
+        id: `report-${String(index).padStart(3, '0')}`,
+        type: 'Harvest',
+        processType: index % 2 ? 'Harvest' : null,
+        activityDateTime,
+        description: 'Report test harvest',
+        operator: '=1+1',
+        notes: 'Lot sample, "A"',
+        detailsJson: index === 0 ? 'legacy invalid JSON' : '{"freshYield":"2.5","dryYield":"0"}',
+        batchId,
+      })),
+    })
+    await prisma.sensorSnapshot.create({ data: { activityId: 'report-000', batchId, lux: 0, luxStatus: 'home_assistant' } })
+
+    const filters = new URLSearchParams({
+      from: activityDateTime.toISOString(),
+      to: '2025-05-11T08:00:01Z',
+      batchId,
+      process: 'Harvest',
+      q: 'lot sample',
+    })
+    const report = await fetch(`${reportUrl}?${filters}&page=2`)
+    assert.equal(report.status, 200)
+    const result = await report.json()
+    assert.equal(result.total, 102)
+    assert.equal(result.page, 2)
+    assert.equal(result.rows.length, 25)
+    assert.equal(result.rows[0].id, 'report-076')
+    assert.equal(result.summary.activityCount, 102)
+    assert.equal(result.summary.batchCount, 1)
+    assert.equal(result.summary.harvestCount, 102)
+    assert.equal(result.summary.freshYieldG, 252.5)
+    assert.equal(result.summary.dryYieldG, 0)
+    assert.equal(result.summary.activitiesWithReadings, 1)
+
+    const csv = await fetch(`${reportUrl}?${filters}&format=csv&page=2`)
+    assert.equal(csv.status, 200)
+    assert.match(csv.headers.get('content-disposition') ?? '', /cultivation-report\.csv/)
+    const csvBody = await csv.text()
+    assert.equal(csvBody.split('\r\n').filter(Boolean).length, 103)
+    assert.match(csvBody, /"'=1\+1"/)
+    assert.match(csvBody, /"Lot sample, ""A"""/)
+    assert.match(csvBody, /"report-000"/)
+
+    const exclusiveEnd = await fetch(`${reportUrl}?process=Harvest&to=${encodeURIComponent(activityDateTime.toISOString())}`)
+    assert.equal(exclusiveEnd.status, 200)
+    assert.equal((await exclusiveEnd.json()).total, 0)
+    assert.equal((await fetch(`${reportUrl}?from=invalid`)).status, 400)
+  } finally {
+    await prisma.$disconnect()
+  }
 }
 
 async function main() {
@@ -85,7 +145,8 @@ async function main() {
     assert.equal(second.status, 200)
     const activities = await fetch(`http://127.0.0.1:${port}/api/activities`).then((response) => response.json()) as Array<{ clientRequestId: string }>
     assert.equal(activities.filter((activity) => activity.clientRequestId === body.clientRequestId).length, 1)
-    console.log('API smoke test passed: validation and idempotency')
+    await checkCultivationReport(prepBatchId)
+    console.log('API smoke test passed: validation, idempotency, and cultivation reporting')
   } finally {
     await new Promise<void>((resolve) => {
       if (server.exitCode !== null) return resolve()
