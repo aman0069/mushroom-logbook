@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, ClipboardList, Download, FlaskConical, Layers3, Radio, RefreshCw, Search, SlidersHorizontal, Weight } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ArrowRight, CalendarDays, ChevronDown, ClipboardList, Download, FlaskConical, Layers3, Radio, RefreshCw, Search, SlidersHorizontal, Weight } from 'lucide-react'
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { apiUrl, readJson } from './api'
 import './cultivation-reports.css'
@@ -23,10 +23,11 @@ type BatchReference = { id: string; batchCode: string }
 type RecordRow = {
   id: string
   activityDateTime: string
+  timestamp: string
   processType: string | null
   type: string
   operator: string | null
-  batch: BatchReference | null
+  batch: (BatchReference & { strain: string }) | null
   jar: { jarCode: string } | null
   cultureFlaskLog: { flask: { flaskCode: string } } | null
   jarCount: number | null
@@ -34,6 +35,7 @@ type RecordRow = {
   detailsJson: string | null
   freshYieldG: number | null
   dryYieldG: number | null
+  affectedJarCount: number | null
   sensorSnapshots: Snapshot[]
 }
 
@@ -48,8 +50,11 @@ type Report = {
     activityCount: number
     batchCount: number
     harvestCount: number
+    harvestsWithFreshWeight: number
+    harvestsWithDryWeight: number
     freshYieldG: number | null
     dryYieldG: number | null
+    contaminationCount: number
     activitiesWithReadings: number
     processCounts: { process: string; count: number }[]
   }
@@ -60,6 +65,7 @@ type Filters = typeof emptyFilters
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const timestampFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
 const percentFormat = new Intl.NumberFormat(undefined, { style: 'percent' })
 const timezone = dateFormat.resolvedOptions().timeZone
@@ -89,6 +95,28 @@ const sensorFields = [
   ['Light', 'lux', 'luxStatus', 'lx'],
 ] as const
 
+const detailLabels: Record<string, string> = {
+  affectedJarCount: 'Affected jars',
+  autoclaveCycleNumber: 'Autoclave cycle',
+  dryYield: 'Dry weight (g)',
+  freshYield: 'Fresh weight (g)',
+  nutritionVolumePerJarMl: 'Broth per jar (mL)',
+  quality: 'Quality observation',
+  riceAmountPerJarG: 'Rice per jar (g)',
+  volumePerJar: 'Volume per jar (mL)',
+}
+
+const snapshotSources: Record<string, string> = {
+  home_assistant: 'Home Assistant',
+  missing: 'No sensors mapped',
+  unavailable: 'Sensors unavailable',
+}
+
+function readingLabel(value: number | null, status: string, unit: string) {
+  if (value !== null) return `${number(value)} ${unit}`
+  return status === 'missing' ? 'Not mapped' : 'Unavailable'
+}
+
 function detailEntries(raw: string | null): [string, unknown][] {
   if (!raw) return []
   try {
@@ -103,32 +131,41 @@ function detailEntries(raw: string | null): [string, unknown][] {
 }
 
 function RecordDetails({ row }: { row: RecordRow }) {
-  const entries = detailEntries(row.detailsJson)
+  const measurementsShownInTable = new Set<string>()
+  if (row.freshYieldG !== null) measurementsShownInTable.add('freshYield')
+  if (row.dryYieldG !== null) measurementsShownInTable.add('dryYield')
+  if (row.affectedJarCount !== null) measurementsShownInTable.add('affectedJarCount')
+  const entries = detailEntries(row.detailsJson).filter(([key]) => !measurementsShownInTable.has(key))
+  const snapshots = row.sensorSnapshots.filter((snapshot) =>
+    snapshot.source !== 'missing' || sensorFields.some(([, valueKey, statusKey]) => snapshot[valueKey] !== null || snapshot[statusKey] !== 'missing'),
+  )
   return (
     <div className="report-details" id={`details-${row.id}`}>
       <div>
         <h3>Activity details</h3>
         <dl className="report-detail-grid">
           <div><dt>Record ID</dt><dd>{row.id}</dd></div>
+          {row.timestamp && row.timestamp !== row.activityDateTime && <div><dt>Record saved</dt><dd><time dateTime={row.timestamp}>{timestampFormat.format(new Date(row.timestamp))}</time></dd></div>}
+          {row.batch?.strain && <div><dt>Batch strain</dt><dd>{row.batch.strain}</dd></div>}
           {row.jarCount !== null && <div><dt>Jar count</dt><dd>{number(row.jarCount)}</dd></div>}
           {entries.map(([key, value]) => (
-            <div key={key}><dt>{key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ')}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>
+            <div key={key}><dt>{detailLabels[key] ?? key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ')}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>
           ))}
         </dl>
         {row.notes && <><h3>Notes</h3><p className="report-record-notes">{row.notes}</p></>}
       </div>
       <div>
         <h3>Sensor snapshots</h3>
-        {row.sensorSnapshots.length === 0 && <p className="report-cell-secondary">No snapshots recorded.</p>}
-        {row.sensorSnapshots.map((snapshot) => {
+        {snapshots.length === 0 && <p className="report-cell-secondary">{row.sensorSnapshots.length > 0 ? 'No sensors were mapped for this activity.' : 'No snapshots recorded.'}</p>}
+        {snapshots.map((snapshot) => {
           const captured = new Date(snapshot.capturedAt)
           return (
             <div className="report-snapshot" key={snapshot.id}>
               <strong>{snapshot.roomLocation || 'Unspecified room'}</strong>
-              <span className="report-cell-secondary">{dateFormat.format(captured)} · {timeFormat.format(captured)} · {snapshot.source}</span>
+              <span className="report-cell-secondary">Snapshot saved <time dateTime={snapshot.capturedAt}>{timestampFormat.format(captured)}</time> · {snapshotSources[snapshot.source] ?? snapshot.source}</span>
               <dl className="report-detail-grid">
                 {sensorFields.map(([label, valueKey, statusKey, unit]) => (
-                  <div key={valueKey}><dt>{label}</dt><dd>{snapshot[valueKey] === null ? snapshot[statusKey] : `${number(snapshot[valueKey])} ${unit}`}</dd></div>
+                  <div key={valueKey}><dt>{label}</dt><dd>{readingLabel(snapshot[valueKey], snapshot[statusKey], unit)}</dd></div>
                 ))}
               </dl>
             </div>
@@ -215,11 +252,15 @@ export default function CultivationReports() {
   const hasUnappliedFilters = Object.keys(draft).some((key) => draft[key as keyof Filters] !== filters[key as keyof Filters])
   const summary = available ? report.summary : null
   const totalPages = report ? Math.max(1, Math.ceil(report.total / report.pageSize)) : 1
+  const weightRecords = (count: number | undefined) =>
+    summary?.harvestCount ? `${number(count ?? 0)} of ${number(summary.harvestCount)} harvest records` : 'No matching harvest records'
   const metrics = [
-    { label: 'Activities', value: summary ? number(summary.activityCount) : '—', note: 'Saved activity records', Icon: ClipboardList },
-    { label: 'Batches', value: summary ? number(summary.batchCount) : '—', note: 'Distinct linked batches', Icon: Layers3 },
-    { label: 'Dry harvest', value: mass(summary?.dryYieldG), note: summary ? `${number(summary.harvestCount)} harvest ${summary.harvestCount === 1 ? 'record' : 'records'} · ${summary.freshYieldG === null ? 'No fresh weight' : `${mass(summary.freshYieldG)} fresh`}` : 'Recorded yield in grams', Icon: Weight },
-    { label: 'Sensor coverage', value: summary?.activityCount ? percentFormat.format(summary.activitiesWithReadings / summary.activityCount) : '—', note: summary ? `${number(summary.activitiesWithReadings)} activities with readings` : 'Activities with recorded readings', Icon: Radio },
+    { label: 'Activities', value: summary ? number(summary.activityCount) : '—', note: '', Icon: ClipboardList },
+    { label: 'Linked batches', value: summary ? number(summary.batchCount) : '—', note: 'Batches with matching activity', Icon: Layers3 },
+    { label: 'Fresh harvest', value: mass(summary?.freshYieldG), note: summary ? weightRecords(summary.harvestsWithFreshWeight) : '', Icon: Weight },
+    { label: 'Dry harvest', value: mass(summary?.dryYieldG), note: summary ? weightRecords(summary.harvestsWithDryWeight) : '', Icon: Weight },
+    { label: 'Contamination reports', value: summary ? number(summary.contaminationCount) : '—', note: 'Batch and flask observations', Icon: AlertTriangle },
+    { label: 'Sensor coverage', value: summary?.activityCount ? percentFormat.format(summary.activitiesWithReadings / summary.activityCount) : '—', note: summary?.activityCount ? `${number(summary.activitiesWithReadings)} of ${number(summary.activityCount)} activities with readings` : '', Icon: Radio },
   ]
 
   return (
@@ -233,7 +274,7 @@ export default function CultivationReports() {
         <header className="report-hero">
           <div>
             <h1>Cultivation reports</h1>
-            <p>Review saved production activity, harvest weights, and sensor records. Export the filtered data as CSV.</p>
+            <p>Review activity, harvest, and sensor records saved to the logbook.</p>
           </div>
           <div className="report-actions">
             <button className="report-button" type="button" disabled={loading || exporting} onClick={() => load(report?.page ?? page)}><RefreshCw size={17} aria-hidden="true" /> Refresh</button>
@@ -245,11 +286,11 @@ export default function CultivationReports() {
         <section className="report-panel report-filters-panel" aria-labelledby="report-filters-heading">
           <div className="report-panel-heading">
             <h2 id="report-filters-heading"><SlidersHorizontal size={17} aria-hidden="true" /> Filters</h2>
-            <p><CalendarDays size={15} aria-hidden="true" /> Dates in {timezone}</p>
+            <p><CalendarDays size={15} aria-hidden="true" /> Activity dates in {timezone}</p>
           </div>
           <form className="report-filters" onSubmit={apply}>
             <label className="report-field report-filter-search">Search
-              <span><Search size={17} aria-hidden="true" /><input type="search" value={draft.search} maxLength={120} placeholder="Operator, batch, flask, or notes" onChange={(event) => setDraft({ ...draft, search: event.target.value })} /></span>
+              <span><Search size={17} aria-hidden="true" /><input type="search" value={draft.search} maxLength={120} placeholder="Operator, batch, vessel, or notes" onChange={(event) => setDraft({ ...draft, search: event.target.value })} /></span>
             </label>
             <div className="report-field">
               <label htmlFor="report-batch">Batch</label>
@@ -280,16 +321,16 @@ export default function CultivationReports() {
             <article className="report-metric" key={label}>
               <span className="report-metric-label"><Icon size={17} aria-hidden="true" /> {label}</span>
               <strong className="report-metric-value">{value}</strong>
-              <span className="report-metric-note">{note}</span>
+              {note && <span className="report-metric-note">{note}</span>}
             </article>
           ))}
         </section>
 
-        {summary?.processCounts.length ? (
+        {summary && summary.processCounts.length > 1 ? (
           <section className="report-panel report-breakdown" aria-labelledby="report-breakdown-heading">
             <div className="report-panel-heading"><h2 id="report-breakdown-heading">Most logged processes</h2></div>
             {summary.processCounts.map(({ process, count }) => (
-              <button type="button" className="report-breakdown-row" key={process} aria-label={`Filter by ${process}, ${number(count)} activities`} onClick={() => {
+              <button type="button" className="report-breakdown-row" key={process} disabled={hasUnappliedFilters} aria-label={`Filter by ${process}, ${number(count)} activities`} onClick={() => {
                 const nextFilters = { ...filters, process }
                 setDraft(nextFilters)
                 setFilterError('')
@@ -315,7 +356,7 @@ export default function CultivationReports() {
             <>
               <div className="report-table-scroll" tabIndex={0} role="region" aria-label="Cultivation activity table">
                 <table className="report-table">
-                  <thead><tr><th scope="col">Date and time</th><th scope="col">Process</th><th scope="col">Batch / vessel</th><th scope="col">Operator</th><th scope="col">Harvest</th><th scope="col">Details</th></tr></thead>
+                  <thead><tr><th scope="col">Activity time</th><th scope="col">Process</th><th scope="col">Batch / vessel</th><th scope="col">Operator</th><th scope="col">Yield / affected jars</th><th scope="col">Details</th></tr></thead>
                   <tbody>{report.rows.map((row) => {
                     const date = new Date(row.activityDateTime)
                     const process = row.processType || row.type
@@ -331,7 +372,8 @@ export default function CultivationReports() {
                           <td>
                             {row.dryYieldG !== null && <span className="report-cell-primary">{mass(row.dryYieldG)} dry</span>}
                             {row.freshYieldG !== null && <span className="report-cell-secondary">{mass(row.freshYieldG)} fresh</span>}
-                            {row.dryYieldG === null && row.freshYieldG === null && '—'}
+                            {row.affectedJarCount !== null && <span className="report-cell-primary">{number(row.affectedJarCount)} affected</span>}
+                            {row.dryYieldG === null && row.freshYieldG === null && row.affectedJarCount === null && '—'}
                           </td>
                           <td><button type="button" className="report-detail-toggle" aria-label={`${isExpanded ? 'Hide' : 'View'} details for ${process} on ${dateFormat.format(date)} at ${timeFormat.format(date)}`} aria-expanded={isExpanded} aria-controls={isExpanded ? `details-${row.id}` : undefined} onClick={() => setExpanded(isExpanded ? null : row.id)}>{isExpanded ? 'Hide' : 'View'} <ChevronDown size={16} aria-hidden="true" /></button></td>
                         </tr>

@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.5.0] - 2026-11-29
+
+### Added
+- Process-specific activity forms and histories, with editable timestamps and explicit batch, jar, and flask references.
+- Separate fresh and dry yield totals, harvest weight coverage, and quality and contamination fields in CSV exports.
+- Source and preparation records in F43 worksheets and registered jar links on batch scans.
+
+### Changed
+- F43 environmental views show saved readings with capture times. New worksheets start with blank record fields.
+- Backdated entries preserve newer batch, jar, and flask state.
+
 ## [1.4.0] - 2026-11-29
 
 ### Added

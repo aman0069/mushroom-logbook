@@ -62,23 +62,33 @@ function reportFilter({ from, to, batchId, process, q }: z.output<typeof filters
   return { AND: conditions }
 }
 
-function asGrams(value: unknown) {
-  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
-  const number = Number(value)
-  return Number.isFinite(number) && number >= 0 ? number : null
+function nonNegativeNumber(value: unknown) {
+  const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+  const number = typeof value === 'string' && decimal.test(value.trim()) ? Number(value) : value
+  return typeof number === 'number' && Number.isFinite(number) && number >= 0 ? number : null
 }
 
-function harvestYield(detailsJson: string | null) {
+function readDetails(detailsJson: string | null): Record<string, unknown> {
   try {
-    const details = JSON.parse(detailsJson || '{}')
-    return { freshYieldG: asGrams(details?.freshYield), dryYieldG: asGrams(details?.dryYield) }
+    const details: unknown = JSON.parse(detailsJson || '{}')
+    return details && typeof details === 'object' && !Array.isArray(details) ? details as Record<string, unknown> : {}
   } catch {
-    return { freshYieldG: null, dryYieldG: null }
+    return {}
   }
 }
 
-function activityYield(activity: ReportActivity) {
-  return harvestYield((activity.processType || activity.type) === 'Harvest' ? activity.detailsJson : null)
+function harvestYield(details: Record<string, unknown>) {
+  return { freshYieldG: nonNegativeNumber(details.freshYield), dryYieldG: nonNegativeNumber(details.dryYield) }
+}
+
+const contaminationProcesses = ['Contamination observation', 'Liquid culture contamination']
+
+function activityMeasurements(process: string, details: Record<string, unknown>) {
+  const affectedJars = contaminationProcesses.includes(process) ? nonNegativeNumber(details.affectedJarCount) : null
+  return {
+    ...harvestYield(process === 'Harvest' ? details : {}),
+    affectedJarCount: Number.isInteger(affectedJars) ? affectedJars : null,
+  }
 }
 
 function csvCell(value: string | number | null | undefined) {
@@ -92,16 +102,27 @@ const csvHeadings = [
   'Activity ID', 'Activity timestamp (UTC)', 'Process', 'Batch ID', 'Batch code', 'Batch strain',
   'Jar code', 'Flask code', 'Operator', 'Jar count', 'Fresh yield (g)', 'Dry yield (g)',
   'Description', 'Notes', 'Activity details (JSON)', 'Sensor snapshots (JSON)',
+  'Drying method', 'Quality observation', 'Affected jar count', 'Contamination type', 'Disposition', 'Record saved at (UTC)',
 ]
 
 function csvRow(activity: ReportActivity) {
-  const { freshYieldG, dryYieldG } = activityYield(activity)
+  const process = activity.processType || activity.type
+  const details = readDetails(activity.detailsJson)
+  const isHarvest = process === 'Harvest'
+  const isContamination = contaminationProcesses.includes(process)
+  const { freshYieldG, dryYieldG, affectedJarCount } = activityMeasurements(process, details)
+  const text = (key: string) => typeof details[key] === 'string' ? details[key] : null
+
   return [
-    activity.id, activity.activityDateTime.toISOString(), activity.processType || activity.type,
+    activity.id, activity.activityDateTime.toISOString(), process,
     activity.batchId, activity.batch?.batchCode, activity.batch?.strain, activity.jar?.jarCode,
     activity.cultureFlaskLog?.flask.flaskCode, activity.operator, activity.jarCount, freshYieldG, dryYieldG,
     activity.description, activity.notes, activity.detailsJson,
     JSON.stringify(activity.sensorSnapshots.map(({ activityId, batchId, ...snapshot }) => snapshot)),
+    isHarvest ? text('dryingMethod') : null, isHarvest ? text('quality') : null,
+    affectedJarCount,
+    isContamination ? text('contaminationType') : null, isContamination ? text('disposition') : null,
+    activity.timestamp.getTime() !== activity.activityDateTime.getTime() ? activity.timestamp.toISOString() : null,
   ].map(csvCell).join(',')
 }
 
@@ -165,11 +186,17 @@ export const cultivationReport: RequestHandler = async (req, res, next) => {
         select: { detailsJson: true },
       })
       const yields = harvests.reduce((totals, harvest) => {
-        const { freshYieldG, dryYieldG } = harvestYield(harvest.detailsJson)
-        if (freshYieldG !== null) totals.freshYieldG = (totals.freshYieldG ?? 0) + freshYieldG
-        if (dryYieldG !== null) totals.dryYieldG = (totals.dryYieldG ?? 0) + dryYieldG
+        const { freshYieldG, dryYieldG } = harvestYield(readDetails(harvest.detailsJson))
+        if (freshYieldG !== null) {
+          totals.freshYieldG = (totals.freshYieldG ?? 0) + freshYieldG
+          totals.harvestsWithFreshWeight += 1
+        }
+        if (dryYieldG !== null) {
+          totals.dryYieldG = (totals.dryYieldG ?? 0) + dryYieldG
+          totals.harvestsWithDryWeight += 1
+        }
         return totals
-      }, { freshYieldG: null as number | null, dryYieldG: null as number | null })
+      }, { freshYieldG: null as number | null, dryYieldG: null as number | null, harvestsWithFreshWeight: 0, harvestsWithDryWeight: 0 })
       const processGroups = await tx.activityLog.groupBy({ by: ['processType', 'type'] })
       const processes = [...new Set(processGroups.map(({ processType, type }) => processType || type))]
         .sort((a, b) => a.localeCompare(b))
@@ -179,7 +206,10 @@ export const cultivationReport: RequestHandler = async (req, res, next) => {
       })
 
       return {
-        rows: rows.map((activity) => ({ ...activity, ...activityYield(activity) })),
+        rows: rows.map((activity) => ({
+          ...activity,
+          ...activityMeasurements(activity.processType || activity.type, readDetails(activity.detailsJson)),
+        })),
         total,
         page,
         pageSize,
@@ -189,6 +219,7 @@ export const cultivationReport: RequestHandler = async (req, res, next) => {
           activityCount: total,
           batchCount: batchesInReport.length,
           harvestCount: harvests.length,
+          contaminationCount: counts.reduce((sum, { process, count }) => sum + (contaminationProcesses.includes(process) ? count : 0), 0),
           ...yields,
           activitiesWithReadings,
           processCounts: counts.slice(0, 5),

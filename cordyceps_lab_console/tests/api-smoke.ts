@@ -41,12 +41,19 @@ async function checkCultivationReport(batchId: string) {
         type: 'Harvest',
         processType: index % 2 ? 'Harvest' : null,
         activityDateTime,
+        timestamp: index ? new Date('2025-05-11T10:00:00Z') : activityDateTime,
         description: 'Report test harvest',
         operator: '=1+1',
         notes: 'Lot sample, "A"',
-        detailsJson: index === 0 ? 'legacy invalid JSON' : '{"freshYield":"2.5","dryYield":"0"}',
+        detailsJson: index === 0 ? 'legacy invalid JSON' : '{"freshYield":"2.5","dryYield":"0","dryingMethod":"Recorded method","quality":"Released"}',
         batchId,
       })),
+    })
+    await prisma.activityLog.createMany({
+      data: [
+        { id: 'report-contamination', type: 'Contamination observation', batchId, activityDateTime, timestamp: activityDateTime, description: 'Report test observation', detailsJson: '{"affectedJarCount":2,"contaminationType":"Observed growth","disposition":"Isolated"}' },
+        { id: 'report-flask', type: 'Liquid culture contamination', batchId, activityDateTime, timestamp: activityDateTime, description: 'Report test flask', detailsJson: '{"contaminationType":"Unconfirmed"}' },
+      ],
     })
     await prisma.sensorSnapshot.create({ data: { activityId: 'report-000', batchId, lux: 0, luxStatus: 'home_assistant' } })
 
@@ -67,8 +74,11 @@ async function checkCultivationReport(batchId: string) {
     assert.equal(result.summary.activityCount, 102)
     assert.equal(result.summary.batchCount, 1)
     assert.equal(result.summary.harvestCount, 102)
+    assert.equal(result.summary.harvestsWithFreshWeight, 101)
+    assert.equal(result.summary.harvestsWithDryWeight, 101)
     assert.equal(result.summary.freshYieldG, 252.5)
     assert.equal(result.summary.dryYieldG, 0)
+    assert.equal(result.summary.contaminationCount, 0)
     assert.equal(result.summary.activitiesWithReadings, 1)
 
     const csv = await fetch(`${reportUrl}?${filters}&format=csv&page=2`)
@@ -79,6 +89,17 @@ async function checkCultivationReport(batchId: string) {
     assert.match(csvBody, /"'=1\+1"/)
     assert.match(csvBody, /"Lot sample, ""A"""/)
     assert.match(csvBody, /"report-000"/)
+    assert.match(csvBody, /"Recorded method","Released","","","","2025-05-11T10:00:00.000Z"/)
+
+    const allProcesses = new URLSearchParams({ from: activityDateTime.toISOString(), to: '2025-05-11T08:00:01Z', batchId })
+    const contaminationReport = await fetch(`${reportUrl}?${allProcesses}`)
+    assert.equal(contaminationReport.status, 200)
+    const contaminationResult = await contaminationReport.json()
+    assert.equal(contaminationResult.summary.contaminationCount, 2)
+    assert.equal(contaminationResult.rows.find((row: { id: string }) => row.id === 'report-contamination')?.affectedJarCount, 2)
+    const contaminationCsv = await fetch(`${reportUrl}?${allProcesses}&format=csv&process=Contamination+observation`)
+    assert.equal(contaminationCsv.status, 200)
+    assert.match(await contaminationCsv.text(), /"2","Observed growth","Isolated",""/)
 
     const exclusiveEnd = await fetch(`${reportUrl}?process=Harvest&to=${encodeURIComponent(activityDateTime.toISOString())}`)
     assert.equal(exclusiveEnd.status, 200)
@@ -87,6 +108,108 @@ async function checkCultivationReport(batchId: string) {
   } finally {
     await prisma.$disconnect()
   }
+}
+
+async function checkTraceability(otherBatchId: string, flaskId: string, backdatedFlaskId: string) {
+  const api = `http://127.0.0.1:${port}/api`
+  const post = (body: Record<string, unknown>) => fetch(`${api}/activities`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const activityTimeZone = 'Asia/Kolkata'
+  const localMidnight = '2024-07-18T18:30:00.000Z'
+  const badTimeZone = await post({
+    processType: 'Fill jars with rice', activityDateTime: localMidnight, activityTimeZone: 'Invalid/Zone',
+    clientRequestId: 'traceability-bad-tz',
+  })
+  assert.equal(badTimeZone.status, 400)
+
+  const prep = await post({
+    processType: 'Fill jars with rice', activityDateTime: localMidnight, activityTimeZone,
+    clientRequestId: 'traceability-midnight-prep',
+  })
+  assert.equal(prep.status, 201)
+  const { batchId, batchCode } = await prep.json()
+  assert.match(batchCode, /^AC-20240719-/)
+
+  const run = await post({
+    processType: 'Autoclave run', activityDateTime: '2024-07-18T20:00:00Z', activityTimeZone,
+    jarCount: 2, createJarLabels: true, clientRequestId: 'traceability-midnight-autoclave',
+  })
+  assert.equal(run.status, 201)
+  assert.equal((await run.json()).batchId, batchId)
+  const batchUrl = `${api}/batches/${batchId}`
+  const initialBatch = await fetch(batchUrl).then((response) => response.json())
+  assert.equal(initialBatch.jars.length, 2)
+  const jarId = initialBatch.jars[0].id
+
+  const transferProcess = 'Dark-room to light-room transfer'
+  const jarEvent = {
+    processType: transferProcess, activityDateTime: '2024-07-19T10:00:00Z', activityTimeZone,
+    jarIds: [jarId], detailsJson: { destination: 'Room B' }, clientRequestId: 'traceability-scan-transfer',
+  }
+  const mismatched = await post({ ...jarEvent, batchId: otherBatchId })
+  assert.equal(mismatched.status, 400)
+  const transfer = await post(jarEvent)
+  assert.equal(transfer.status, 201)
+  const linked = await transfer.json()
+  assert.equal(linked.batchId, batchId)
+  assert.equal(linked.batchCode, batchCode)
+  const retry = await post(jarEvent)
+  assert.equal(retry.status, 200)
+  assert.equal((await retry.json()).activityId, linked.activityId)
+
+  const contamination = await post({
+    processType: 'Contamination observation', activityDateTime: '2024-07-19T14:00:00Z',
+    batchId, jarIds: [jarId], detailsJson: { affectedJarCount: '1' }, clientRequestId: 'traceability-contamination',
+  })
+  assert.equal(contamination.status, 201)
+  const afterJar = await fetch(batchUrl).then((response) => response.json())
+  assert.equal(afterJar.currentStage, 'Autoclaved')
+  assert.equal(afterJar.jars[0].currentLocation, 'Room B')
+  assert.equal(afterJar.jars[0].currentStage, transferProcess)
+  assert.equal(afterJar.jars[1].currentLocation, null)
+
+  const history = await fetch(`${api}/activities?${new URLSearchParams({ process: transferProcess })}`).then((response) => response.json())
+  assert.equal(history.length, 1)
+  assert.equal(history[0].jar.id, jarId)
+  assert.equal(history[0].activityDateTime, '2024-07-19T10:00:00.000Z')
+  assert.notEqual(history[0].timestamp, history[0].activityDateTime)
+
+  const batchTransfer = await post({
+    processType: transferProcess, activityDateTime: '2024-07-19T11:00:00Z',
+    batchId, detailsJson: { destination: 'Room C' }, clientRequestId: 'traceability-batch-transfer',
+  })
+  assert.equal(batchTransfer.status, 201)
+  const inoculation = await post({
+    processType: 'Inoculation', activityDateTime: '2024-07-19T09:00:00Z',
+    batchId, cultureFlaskId: flaskId, clientRequestId: 'traceability-flask-source',
+  })
+  assert.equal(inoculation.status, 201)
+  const inoculationHistory = await fetch(`${api}/activities?process=Inoculation`).then((response) => response.json())
+  assert.equal(inoculationHistory[0].cultureFlaskLog.flask.id, flaskId)
+  assert.equal(inoculationHistory[0].cultureFlaskLog.flask.status, 'Prepared')
+  const afterBatch = await fetch(batchUrl).then((response) => response.json())
+  assert.equal(afterBatch.currentLocation, 'Room C')
+  assert.equal(afterBatch.currentStage, transferProcess)
+
+  const flaskRecords = [
+    { processType: 'Liquid culture use', activityDateTime: '2024-07-19T13:00:00Z', notes: 'Most recent record', detailsJson: { sourceCulture: 'Current reference' } },
+    { processType: 'Liquid culture preparation', activityDateTime: '2024-07-19T12:00:00Z', notes: 'Late entry', detailsJson: { sourceCulture: 'Earlier reference' } },
+    { processType: 'Liquid culture preparation', activityDateTime: '2024-07-19T11:00:00Z', notes: 'Earlier preparation' },
+  ]
+  for (const [index, record] of flaskRecords.entries()) {
+    const response = await post({ ...record, cultureFlaskId: backdatedFlaskId, clientRequestId: `traceability-backdated-flask-${index}` })
+    assert.equal(response.status, 201)
+  }
+  const flaskInventory = await fetch(`${api}/culture-flasks`).then((response) => response.json())
+  const backdatedFlask = flaskInventory.find(({ id }: { id: string }) => id === backdatedFlaskId)
+  assert.equal(backdatedFlask.status, 'Used')
+  assert.equal(backdatedFlask.preparedAt, '2024-07-19T12:00:00.000Z')
+  assert.equal(backdatedFlask.sourceCulture, 'Current reference')
+  assert.equal(backdatedFlask.notes, 'Most recent record')
+  assert.equal(backdatedFlask.logs.length, 3)
 }
 
 async function main() {
@@ -145,8 +268,12 @@ async function main() {
     assert.equal(second.status, 200)
     const activities = await fetch(`http://127.0.0.1:${port}/api/activities`).then((response) => response.json()) as Array<{ clientRequestId: string }>
     assert.equal(activities.filter((activity) => activity.clientRequestId === body.clientRequestId).length, 1)
+    await checkTraceability(prepBatchId, preparedFlask.id, flasks[1].id)
     await checkCultivationReport(prepBatchId)
-    console.log('API smoke test passed: validation, idempotency, and cultivation reporting')
+    const harvestHistory = await fetch(`http://127.0.0.1:${port}/api/activities?process=Harvest`).then((response) => response.json()) as Array<{ processType: string | null; type: string }>
+    assert.equal(harvestHistory.length, 100)
+    assert.ok(harvestHistory.some(({ processType, type }) => processType === null && type === 'Harvest'))
+    console.log('API smoke test passed: validation, idempotency, traceability, and cultivation reporting')
   } finally {
     await new Promise<void>((resolve) => {
       if (server.exitCode !== null) return resolve()

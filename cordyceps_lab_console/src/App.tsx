@@ -1,8 +1,8 @@
 import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowRightLeft, Beaker, CalendarDays, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Plus, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Trash2, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Plus, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Trash2, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
 import F43Console from './F43Console'
 import { apiUrl, readJson } from './api'
 
@@ -15,9 +15,7 @@ type Batch = {
   status: string
   qrToken: string
   barcodeValue: string
-  createdAt?: string
-  activityLogs?: Array<{ processType?: string | null }>
-  jars?: Array<{ status?: string }>
+  jars?: Array<{ id: string; jarCode: string; qrToken: string; status: string; currentStage: string }>
 }
 
 type Activity = {
@@ -26,7 +24,7 @@ type Activity = {
   type: string
   activityDateTime: string
   batch?: Batch
-  googleSyncStatus: string
+  jar?: { jarCode: string } | null
   operator?: string | null
   notes?: string | null
   detailsJson?: string | null
@@ -54,23 +52,43 @@ type CultureFlask = {
   status: string
   preparedAt?: string | null
   notes?: string | null
-  logs: Array<{ id: string; action: string; createdAt: string; activity: { activityDateTime: string; notes?: string | null; sensorSnapshots: SensorSnapshot[] } }>
+  logs: Array<{ id: string; action: string; createdAt: string; activity: { activityDateTime: string; operator?: string | null; notes?: string | null; sensorSnapshots: SensorSnapshot[] } }>
 }
 type PendingActivity = {
   clientRequestId: string
   payload: Record<string, unknown>
 }
-type ScanPayload = { kind: 'batch' | 'jar'; record: Batch & { jarCode?: string; batch?: Batch } }
+type ScanPayload = { kind: 'batch'; record: Batch } | { kind: 'jar'; record: { id: string; jarCode: string; batch: Batch; currentStage: string; currentLocation?: string } }
+type ActivityResult = { batchCode?: string | null }
+
+class ActivityRequestError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
+    super(message)
+  }
+}
+
+async function postActivity(payload: Record<string, unknown>) {
+  const response = await fetch(apiUrl('activities'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  try {
+    return await readJson<ActivityResult>(response, 'Activity API')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The activity could not be saved.'
+    throw new ActivityRequestError(message, response.ok || response.status >= 500 || response.status === 429)
+  }
+}
 
 const localNow = () => {
   const date = new Date()
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
-const localBatchPrefix = () => {
-  const date = new Date()
-  return `AC-${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}-`
-}
+const activityTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const scanPath = (token: string) => `lab-scan?${new URLSearchParams({ t: token })}`
+const formatDateTime = (value: string) => new Date(value).toLocaleString('en-IN')
 
 const sensorValue = (value: number | null, status: string, unit: string) => value === null
   ? status === 'missing' ? 'not mapped' : 'unavailable'
@@ -96,7 +114,9 @@ const activityLabel = (activity: Activity) => {
 const activityDetailEntries = (activity: Activity) => {
   try {
     const details: unknown = JSON.parse(activity.detailsJson || '{}')
-    return details && typeof details === 'object' && !Array.isArray(details) ? Object.entries(details) : []
+    return details && typeof details === 'object' && !Array.isArray(details)
+      ? Object.entries(details).filter(([, value]) => value != null && (typeof value !== 'string' || value.trim() !== ''))
+      : []
   } catch {
     return []
   }
@@ -105,17 +125,6 @@ const activityDetailEntries = (activity: Activity) => {
 const displayDetailValue = (value: unknown) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
   ? String(value)
   : JSON.stringify(value)
-
-const readActivityDetails = (activity: Activity): Record<string, unknown> => {
-  try {
-    const details: unknown = JSON.parse(activity.detailsJson || '{}')
-    return details && typeof details === 'object' && !Array.isArray(details) ? details as Record<string, unknown> : {}
-  } catch {
-    return {}
-  }
-}
-
-const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
 const sensorMetrics: Array<{
   key: 'temperature' | 'humidity' | 'co2' | 'lux'
@@ -155,18 +164,40 @@ type ActivityTab = {
 }
 
 const activityTabs: ActivityTab[] = [
-  { id: 'autoclave', label: 'Autoclave', process: 'Autoclave run', description: 'Uses Config recipes on every jar. Up to three cycles join today’s batch.', Icon: FlaskConical, animation: { rotate: [0, 12, -12, 0], scale: [1, 1.05, 1] } },
+  { id: 'autoclave', label: 'Autoclave', process: 'Autoclave run', description: 'Up to three cycles can be logged for each daily batch.', Icon: FlaskConical, animation: { rotate: [0, 12, -12, 0], scale: [1, 1.05, 1] } },
   { id: 'cooling', label: 'Cooling', process: 'Cooling observation', description: 'Record the batch after the autoclave load cools.', Icon: Snowflake, animation: { rotate: [0, 45, 90, 135, 180, 225, 270, 315, 360] } },
-  { id: 'liquid-culture', label: 'Liquid culture', description: 'Manage the 46 individually identified 500 ml flasks.', Icon: FlaskConical, animation: { y: [0, -5, 0], rotate: [0, 8, -8, 0] } },
+  { id: 'liquid-culture', label: 'Liquid culture', description: 'Record flask activity and review the inventory.', Icon: FlaskConical, animation: { y: [0, -5, 0], rotate: [0, 8, -8, 0] } },
   { id: 'inoculation', label: 'Inoculation', process: 'Inoculation', description: 'Record culture source and inoculation details.', Icon: Syringe, animation: { x: [0, 8, 0], y: [0, -3, 0] } },
   { id: 'incubation', label: 'Incubation', process: 'Incubation observation', description: 'Log growth checks and observations.', Icon: Microscope, animation: { scale: [1, 1.12, 1], opacity: [0.7, 1, 0.7] } },
   { id: 'transfer', label: 'Transfer', process: 'Dark-room to light-room transfer', description: 'Move jars to the light room when ready.', Icon: ArrowRightLeft, animation: { x: [0, 12, 0], rotate: [0, 4, 0] } },
   { id: 'harvest', label: 'Harvest', process: 'Harvest', description: 'Record fresh and dry yield.', Icon: Check, animation: { rotate: [0, -12, 12, 0], scale: [1, 1.08, 1] } },
-  { id: 'contamination', label: 'Contamination', process: 'Contamination observation', description: 'Flag affected jars and record the cause.', Icon: AlertTriangle, animation: { x: [0, -5, 5, -5, 0], opacity: [1, 0.6, 1] } },
+  { id: 'contamination', label: 'Contamination', process: 'Contamination observation', description: 'Record the observation, affected jar count, and disposition.', Icon: AlertTriangle, animation: { x: [0, -5, 5, -5, 0], opacity: [1, 0.6, 1] } },
   { id: 'cleaning', label: 'Cleaning', process: 'Cleaning / sanitation', description: 'Record cleaning and sanitation work.', Icon: Check, animation: { rotate: [0, 90, 180, 270, 360] } },
   { id: 'maintenance', label: 'Maintenance', process: 'Equipment maintenance', description: 'Track equipment checks and service.', Icon: Wrench, animation: { rotate: [0, -18, 18, 0] } },
   { id: 'other', label: 'Other', process: 'Other / custom activity', description: 'Record a custom lab activity.', Icon: ClipboardList, animation: { y: [0, -4, 0], rotate: [0, -3, 3, 0] } },
 ]
+
+type EntryField = [key: string, label: string, input?: 'decimal' | 'integer' | 'time']
+
+const entryFields: Record<string, EntryField[]> = {
+  'Autoclave run': [
+    ['jarSize', 'Jar size / type'], ['cycle', 'Cycle / program'], ['equipmentId', 'Equipment ID'], ['startTime', 'Start time', 'time'],
+    ['endTime', 'End time', 'time'], ['pressure', 'Pressure with unit'], ['temperature', 'Temperature with unit'], ['cycleOutcome', 'Cycle outcome'],
+  ],
+  'Fill jars with rice': [['materialLot', 'Rice lot / reference']],
+  'Fill jars with nutritional broth': [['materialLot', 'Broth lot / reference']],
+  'Cooling observation': [['observedTemperatureC', 'Observed temperature (°C)', 'decimal'], ['location', 'Cooling location'], ['condition', 'Jar condition']],
+  Inoculation: [['cultureBatch', 'External culture or lot reference'], ['volumePerJar', 'Volume per jar (ml)', 'decimal'], ['method', 'Inoculation method']],
+  'Incubation observation': [['location', 'Location'], ['growthObservation', 'Growth observation']],
+  'Dark-room to light-room transfer': [['sourceLocation', 'From location'], ['destination', 'To location'], ['condition', 'Condition at transfer']],
+  Harvest: [['freshYield', 'Fresh yield (g)', 'decimal'], ['dryYield', 'Dry yield (g)', 'decimal'], ['dryingMethod', 'Drying method'], ['quality', 'Quality observation']],
+  'Contamination observation': [['affectedJarCount', 'Affected jars', 'integer'], ['contaminationType', 'Observed signs / suspected type'], ['disposition', 'Disposition or action taken']],
+  'Cleaning / sanitation': [['location', 'Area / equipment'], ['workPerformed', 'Work performed'], ['material', 'Product used']],
+  'Equipment maintenance': [['equipmentId', 'Equipment ID'], ['workPerformed', 'Service performed'], ['serviceOutcome', 'Outcome / follow-up']],
+  'Other / custom activity': [['workPerformed', 'Activity'], ['location', 'Area / equipment']],
+}
+
+const batchProcesses = new Set(['Cooling observation', 'Inoculation', 'Incubation observation', 'Dark-room to light-room transfer', 'Harvest', 'Contamination observation'])
 
 type AppSettings = {
   operatorName: string
@@ -210,11 +241,16 @@ function App() {
   const query = new URLSearchParams(window.location.search)
   const [batches, setBatches] = useState<Batch[]>([])
   const [activities, setActivities] = useState<Activity[]>([])
+  const [processHistory, setProcessHistory] = useState<{ process: string; rows: Activity[]; error?: string } | null>(null)
   const [cultureFlasks, setCultureFlasks] = useState<CultureFlask[]>([])
   const [activeTab, setActiveTab] = useState(() => activityTabs.find((tab) => tab.process === query.get('process'))?.id ?? 'overview')
   const [appMode, setAppMode] = useState<'logbook' | 'f43'>('logbook')
-  const [selectedProcess, setSelectedProcess] = useState<string | null>(query.get('process'))
+  const [selectedProcess, setSelectedProcess] = useState(() => {
+    const process = query.get('process')
+    return process && Object.prototype.hasOwnProperty.call(entryFields, process) ? process : null
+  })
   const [activityDateTime, setActivityDateTime] = useState(localNow)
+  const [activityOperator, setActivityOperator] = useState<string | null>(null)
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [plannerTarget, setPlannerTarget] = useState(() => String(settings.defaultJarCount))
   const [plannerOverage, setPlannerOverage] = useState('0')
@@ -229,16 +265,26 @@ function App() {
   const [labelBatch, setLabelBatch] = useState<Batch | null>(null)
   const [scanPayload, setScanPayload] = useState<ScanPayload | null>(null)
   const [scanError, setScanError] = useState('')
-  const [prefilledBatchId, setPrefilledBatchId] = useState<string | undefined>(query.get('batchId') || undefined)
+  const [entryBatchId, setEntryBatchId] = useState(query.get('batchId') ?? '')
+  const [scannedJar, setScannedJar] = useState(() => {
+    const id = query.get('jarId')
+    const code = query.get('jarCode')
+    return id && code && query.has('batchId') ? { id, code } : null
+  })
+  const [inoculationFlaskId, setInoculationFlaskId] = useState('')
   const [clientRequestId, setClientRequestId] = useState(requestId)
   const [cultureFlaskId, setCultureFlaskId] = useState('')
   const [cultureFlaskAction, setCultureFlaskAction] = useState('Liquid culture preparation')
   const [cultureFlaskStrain, setCultureFlaskStrain] = useState('Cordyceps militaris')
   const [cultureFlaskSource, setCultureFlaskSource] = useState('')
   const [cultureFlaskNotes, setCultureFlaskNotes] = useState('')
+  const [flaskDateTime, setFlaskDateTime] = useState(localNow)
+  const [flaskOperator, setFlaskOperator] = useState<string | null>(null)
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null)
+  const replaying = useRef(false)
   const qrRef = useRef<HTMLImageElement>(null)
   const barcodeRef = useRef<SVGSVGElement>(null)
+  const currentTab = activityTabs.find((tab) => tab.id === activeTab)
 
   useEffect(() => {
     try {
@@ -270,19 +316,26 @@ function App() {
   }
 
   const replayPendingActivities = async () => {
-    const pending = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
-    if (!pending.length) return
-    const remaining: PendingActivity[] = []
-    for (const item of pending) {
-      try {
-        const response = await fetch(apiUrl('activities'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item.payload) })
-        await readJson(response, 'Activity retry')
-      } catch {
-        remaining.push(item)
+    if (replaying.current) return
+    replaying.current = true
+    try {
+      const pending = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
+      const saved = new Set<string>()
+      for (const item of pending) {
+        try {
+          await postActivity(item.payload)
+          saved.add(item.clientRequestId)
+        } catch {
+          // Keep existing queued entries available for retry.
+        }
       }
+      if (!saved.size) return
+      const latest = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
+      localStorage.setItem(pendingActivitiesKey, JSON.stringify(latest.filter((item) => !saved.has(item.clientRequestId))))
+      await refresh()
+    } finally {
+      replaying.current = false
     }
-    localStorage.setItem(pendingActivitiesKey, JSON.stringify(remaining))
-    if (remaining.length !== pending.length) await refresh()
   }
 
   useEffect(() => {
@@ -290,8 +343,16 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!cultureFlaskId && cultureFlasks[0]) setCultureFlaskId(cultureFlasks[0].id)
-  }, [cultureFlaskId, cultureFlasks])
+    const process = currentTab?.process
+    if (!process) return
+    const request = new AbortController()
+    setProcessHistory(null)
+    fetch(`${apiUrl('activities')}?${new URLSearchParams({ process })}`, { signal: request.signal })
+      .then((response) => readJson<Activity[]>(response, 'Activity history'))
+      .then((rows) => { if (!request.signal.aborted) setProcessHistory({ process, rows }) })
+      .catch((error: Error) => { if (!request.signal.aborted) setProcessHistory({ process, rows: [], error: error.message }) })
+    return () => request.abort()
+  }, [currentTab?.process, activities])
 
   useEffect(() => {
     const selectedFlask = cultureFlasks.find((flask) => flask.id === cultureFlaskId)
@@ -302,13 +363,13 @@ function App() {
 
   useEffect(() => {
     if (!labelBatch || !qrRef.current || !barcodeRef.current) return
-    QRCode.toDataURL(`${window.location.origin}/lab-scan?t=${labelBatch.qrToken}`, { margin: 1, width: 220 })
+    QRCode.toDataURL(new URL(scanPath(labelBatch.qrToken), window.location.href).href, { margin: 1, width: 220 })
       .then((url) => { if (qrRef.current) qrRef.current.src = url })
     JsBarcode(barcodeRef.current, labelBatch.barcodeValue, { format: 'CODE128', displayValue: true, height: 52, margin: 4 })
   }, [labelBatch])
 
   useEffect(() => {
-    if (window.location.pathname !== '/lab-scan') return
+    if (!window.location.pathname.endsWith('/lab-scan')) return
     const token = new URLSearchParams(window.location.search).get('t')
     if (!token) { setScanError('Label not found.'); return }
     fetch(`${apiUrl('lab-scan')}?t=${encodeURIComponent(token)}`)
@@ -323,47 +384,86 @@ function App() {
     if (matchingTab) setActiveTab(matchingTab.id)
     setSelectedProcess(process)
     setActivityDateTime(localNow())
+    setActivityOperator(null)
     setNotes('')
-    const dailyPrep = process === 'Autoclave run'
-    const queryBatch = query.get('batchId') ? batches.find((batch) => batch.id === query.get('batchId')) : undefined
-    const preferredBatch = preferredBatchId ? batches.find((batch) => batch.id === preferredBatchId) : undefined
-    const selectedBatch = queryBatch ?? preferredBatch ?? (dailyPrep ? batches.find((batch) => batch.batchCode.startsWith(localBatchPrefix())) : batches[0])
-    setPrefilledBatchId(selectedBatch?.id)
-    setJarCount(process === 'Autoclave run' ? String(plannedJarCount ?? settings.defaultJarCount) : String(selectedBatch?.jarCount ?? ''))
+    setEntryBatchId(preferredBatchId ?? '')
+    setScannedJar(null)
+    setInoculationFlaskId('')
+    setJarCount(process === 'Autoclave run' ? String(plannedJarCount ?? settings.defaultJarCount) : '')
     setDetails({})
     setClientRequestId(requestId())
     setFeedback(null)
   }
 
-  const saveActivity = async () => {
+  const recordSaveFailure = (error: unknown, id: string, payload: Record<string, unknown>) => {
+    const message = error instanceof Error ? error.message : 'The activity could not be saved.'
+    if (error instanceof ActivityRequestError && !error.retryable) {
+      setFeedback({ kind: 'error', text: message })
+      return false
+    }
+    try {
+      const pending = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
+      localStorage.setItem(pendingActivitiesKey, JSON.stringify([...pending.filter((item) => item.clientRequestId !== id), { clientRequestId: id, payload }]))
+      setFeedback({ kind: 'error', text: 'The API is unavailable. This entry is queued in this browser. Use Refresh to retry.' })
+      return true
+    } catch {
+      setFeedback({ kind: 'error', text: 'The entry could not be saved or queued. Keep this form open and retry.' })
+      return false
+    }
+  }
+
+  const configuredSensors = () => settings.sensors
+    .filter((sensor) => sensor.entityId.trim())
+    .map((sensor) => ({ ...sensor, entityId: sensor.entityId.trim() }))
+
+  const saveActivity = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
     if (!selectedProcess) return
-    if (!settings.operatorName.trim()) {
-      setFeedback({ kind: 'error', text: 'Set the operator name in Config before saving an activity.' })
-      setShowConfig(true)
+    const operator = (activityOperator ?? settings.operatorName).trim()
+    const occurredAt = new Date(activityDateTime)
+    if (!operator || Number.isNaN(occurredAt.getTime())) {
+      setFeedback({ kind: 'error', text: 'Enter the operator and a valid activity date and time.' })
       return
     }
-    if (selectedProcess === 'Autoclave run' && (Number(jarCount) < 1 || Number(jarCount) > 75)) {
-      setFeedback({ kind: 'error', text: 'An autoclave load must contain 1 to 75 jars.' })
+    if (batchProcesses.has(selectedProcess) && !entryBatchId) {
+      setFeedback({ kind: 'error', text: 'Select the batch for this activity.' })
       return
     }
     setSaving(true)
     setFeedback(null)
-    const requestDetails = { ...details, riceRecipe: settings.riceRecipe, riceAmountPerJarG: settings.riceAmountPerJarG, nutritionRecipe: settings.nutritionRecipe, nutritionVolumePerJarMl: settings.nutritionVolumePerJarMl }
-    const requestPayload = { processType: selectedProcess, activityDateTime: localNow(), operator: settings.operatorName.trim(), notes, jarCount: jarCount ? Number(jarCount) : undefined, detailsJson: JSON.stringify(requestDetails), createJarLabels: settings.createJarLabels, batchId: prefilledBatchId, sensorInputs: settings.sensors.filter((sensor) => sensor.entityId.trim()).map((sensor) => ({ ...sensor, entityId: sensor.entityId.trim() })), clientRequestId }
+    const requestDetails = Object.fromEntries(Object.entries({
+      ...details,
+      ...(selectedProcess === 'Autoclave run' || selectedProcess === 'Fill jars with rice' ? {
+        riceRecipe: settings.riceRecipe,
+        riceAmountPerJarG: settings.riceAmountPerJarG,
+      } : {}),
+      ...(selectedProcess === 'Autoclave run' || selectedProcess === 'Fill jars with nutritional broth' ? {
+        nutritionRecipe: settings.nutritionRecipe,
+        nutritionVolumePerJarMl: settings.nutritionVolumePerJarMl,
+      } : {}),
+    }).filter(([, value]) => value.trim()))
+    const requestPayload = {
+      processType: selectedProcess,
+      activityDateTime: occurredAt.toISOString(),
+      activityTimeZone,
+      operator,
+      notes,
+      jarCount: selectedProcess === 'Autoclave run' ? Number(jarCount) : undefined,
+      detailsJson: requestDetails,
+      createJarLabels: selectedProcess === 'Autoclave run' ? settings.createJarLabels : undefined,
+      batchId: entryBatchId || undefined,
+      jarIds: scannedJar ? [scannedJar.id] : undefined,
+      cultureFlaskId: selectedProcess === 'Inoculation' && inoculationFlaskId ? inoculationFlaskId : undefined,
+      sensorInputs: configuredSensors(),
+      clientRequestId,
+    }
     try {
-      const response = await fetch(apiUrl('activities'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestPayload),
-      })
-      const result = await readJson<{ batchCode?: string }>(response, 'Activity API')
-      await refresh()
+      const result = await postActivity(requestPayload)
       setSelectedProcess(null)
-      setFeedback({ kind: 'success', text: result.batchCode ? `Saved. New batch ${result.batchCode} created.` : 'Activity saved locally.' })
+      setFeedback({ kind: 'success', text: result.batchCode ? `Activity saved for ${result.batchCode}.` : 'Activity saved.' })
+      await refresh().catch(() => undefined)
     } catch (error) {
-      const pending = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
-      localStorage.setItem(pendingActivitiesKey, JSON.stringify([...pending.filter((item) => item.clientRequestId !== clientRequestId), { clientRequestId, payload: requestPayload }]))
-      setFeedback({ kind: 'error', text: `${error instanceof Error ? error.message : 'The activity could not be saved.'} It is queued for retry.` })
+      if (recordSaveFailure(error, clientRequestId, requestPayload)) setSelectedProcess(null)
     } finally {
       setSaving(false)
     }
@@ -378,10 +478,12 @@ function App() {
     window.print()
   }
 
-  const saveCultureFlaskActivity = async () => {
-    if (!settings.operatorName.trim()) {
-      setFeedback({ kind: 'error', text: 'Set the operator name in Config before logging activities.' })
-      setShowConfig(true)
+  const saveCultureFlaskActivity = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const operator = (flaskOperator ?? settings.operatorName).trim()
+    const occurredAt = new Date(flaskDateTime)
+    if (!operator || Number.isNaN(occurredAt.getTime())) {
+      setFeedback({ kind: 'error', text: 'Enter the operator and a valid activity date and time.' })
       return
     }
     if (!cultureFlaskId) {
@@ -391,70 +493,52 @@ function App() {
     const id = requestId()
     const payload = {
       processType: cultureFlaskAction,
-      activityDateTime: localNow(),
-      operator: settings.operatorName.trim(),
+      activityDateTime: occurredAt.toISOString(),
+      activityTimeZone,
+      operator,
       cultureFlaskId,
       detailsJson: { strain: cultureFlaskStrain, sourceCulture: cultureFlaskSource },
       notes: cultureFlaskNotes,
-      sensorInputs: settings.sensors.filter((sensor) => sensor.entityId.trim()).map((sensor) => ({ ...sensor, entityId: sensor.entityId.trim() })),
+      sensorInputs: configuredSensors(),
       clientRequestId: id,
     }
     setSaving(true)
     setFeedback(null)
     try {
-      const response = await fetch(apiUrl('activities'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-      await readJson(response, 'Culture flask activity API')
-      await refresh()
+      await postActivity(payload)
       setCultureFlaskNotes('')
+      setFlaskDateTime(localNow())
       setFeedback({ kind: 'success', text: `${cultureFlaskAction} logged for ${cultureFlasks.find((flask) => flask.id === cultureFlaskId)?.flaskCode}.` })
+      await refresh().catch(() => undefined)
     } catch (error) {
-      const pending = JSON.parse(localStorage.getItem(pendingActivitiesKey) || '[]') as PendingActivity[]
-      localStorage.setItem(pendingActivitiesKey, JSON.stringify([...pending.filter((item) => item.clientRequestId !== id), { clientRequestId: id, payload }]))
-      setFeedback({ kind: 'error', text: `${error instanceof Error ? error.message : 'The flask entry could not be saved.'} It is queued for retry.` })
+      if (recordSaveFailure(error, id, payload)) {
+        setCultureFlaskNotes('')
+        setFlaskDateTime(localNow())
+      }
     } finally {
       setSaving(false)
     }
   }
 
-  const detailFields = selectedProcess === 'Autoclave run'
-    ? [['jarSize', 'Jar size / type'], ['cycle', 'Cycle / program'], ['startTime', 'Start time'], ['endTime', 'End time'], ['pressure', 'Pressure'], ['temperature', 'Temperature']]
-    : selectedProcess === 'Harvest'
-      ? [['freshYield', 'Fresh yield (g)'], ['dryYield', 'Dry yield (g)'], ['dryingMethod', 'Drying method'], ['quality', 'Quality observation']]
-      : selectedProcess === 'Inoculation'
-        ? [['cultureBatch', 'Culture batch / reference'], ['volumePerJar', 'Volume per jar (ml)'], ['method', 'Inoculation method']]
-        : [['workPerformed', 'Work performed'], ['location', 'Area / equipment'], ['material', 'Material / chemical used']]
-
   const setDetail = (key: string, value: string) => setDetails((current) => ({ ...current, [key]: value }))
   const recentActivities = [...activities].sort((a, b) => new Date(b.activityDateTime).getTime() - new Date(a.activityDateTime).getTime())
-  const todayCount = activities.filter((activity) => localDateKey(new Date(activity.activityDateTime)) === localDateKey(new Date())).length
   const activeBatches = batches.filter((batch) => batch.status.toLowerCase() === 'active')
   const jarsAvailable = batches.every((batch) => Array.isArray(batch.jars))
   const activeJarCount = batches.reduce((total, batch) => total + (batch.jars?.filter((jar) => jar.status?.toLowerCase() === 'active').length ?? 0), 0)
   const queryBatch = query.get('batchId') ? batches.find((batch) => batch.id === query.get('batchId')) : undefined
   const focusBatch = queryBatch ?? activeBatches[0] ?? batches[0]
   const focusedActivities = focusBatch ? recentActivities.filter((activity) => activity.batch?.id === focusBatch.id) : recentActivities
-  const checkpointEvents = (processes: string[]) => (focusBatch ? focusedActivities : recentActivities)
-    .filter((activity) => processes.includes(activity.processType || ''))
+  const checkpointEvents = (processes: string[]) => focusedActivities.filter((activity) => processes.includes(activity.processType || activity.type))
   const flaskLogCount = cultureFlasks.reduce((total, flask) => total + flask.logs.length, 0)
   const latestSnapshot = recentActivities
-    .flatMap((activity) => (activity.sensorSnapshots ?? []).map((snapshot) => ({
+    .flatMap((activity) => (activity.sensorSnapshots ?? []).filter((snapshot) => sensorMetrics.some(({ statusField, valueField }) =>
+      snapshot[valueField] != null || (snapshot[statusField] && snapshot[statusField] !== 'missing'),
+    )).map((snapshot) => ({
       activity,
       snapshot,
       capturedAt: snapshot.capturedAt || activity.activityDateTime,
     })))
     .sort((a, b) => new Date(b.capturedAt).getTime() - new Date(a.capturedAt).getTime())[0]
-  const harvestWithYield = recentActivities.find((activity) => {
-    if (activity.processType !== 'Harvest') return false
-    const details = readActivityDetails(activity)
-    return ['freshYield', 'dryYield'].some((key) => details[key] !== undefined && details[key] !== null && String(details[key]).trim() !== '')
-  })
-  const harvestDetails = harvestWithYield ? readActivityDetails(harvestWithYield) : {}
-  const yieldSummary = harvestWithYield
-    ? [
-      harvestDetails.dryYield !== undefined && harvestDetails.dryYield !== '' ? `Dry ${harvestDetails.dryYield} g` : '',
-      harvestDetails.freshYield !== undefined && harvestDetails.freshYield !== '' ? `Fresh ${harvestDetails.freshYield} g` : '',
-    ].filter(Boolean).join(' · ')
-    : ''
   const plannerTargetValue = Number(plannerTarget)
   const plannerOverageValue = Number(plannerOverage)
   const plannerInputsValid = plannerTarget.trim() !== '' && Number.isInteger(plannerTargetValue) && plannerTargetValue >= 1 && plannerTargetValue <= 75
@@ -474,8 +558,8 @@ function App() {
     {
       id: 'culture',
       title: 'Culture records',
-      description: dataStatus !== 'ready' ? 'API records not loaded' : flaskLogCount ? `${flaskLogCount} saved flask log entries` : `${cultureFlasks.length} flask inventory records`,
-      evidence: dataStatus === 'ready' ? flaskLogCount ? `${flaskLogCount} flask log entries · separate inventory` : 'Flasks are not linked to batch lineage' : 'Waiting for API records',
+      description: 'Flask inventory and history',
+      evidence: dataStatus === 'ready' ? `${flaskLogCount} saved flask entries` : 'Records unavailable',
       Icon: FlaskConical,
       onClick: () => { setSelectedProcess(null); setActiveTab('liquid-culture') },
     },
@@ -491,11 +575,11 @@ function App() {
         ? 'API records not loaded'
         : lastEvent
           ? `${activityLabel(lastEvent)} · ${new Date(lastEvent.activityDateTime).toLocaleDateString('en-IN')}`
-          : focusBatch ? 'No saved event for this batch' : 'No saved event yet'
+          : 'No matching recent entry'
       return {
         id: step.id,
         title: step.title,
-        description: dataStatus === 'ready' ? `${events.length} saved event${events.length === 1 ? '' : 's'}${focusBatch ? ' for batch' : ''}` : 'API records not loaded',
+        description: 'Latest matching activity',
         evidence,
         Icon: step.Icon,
         onClick: () => openActivity(step.process, undefined, step.id === 'autoclave' ? undefined : focusBatch?.id),
@@ -503,24 +587,53 @@ function App() {
       }
     }),
   ]
-  const stats = [
-    { label: 'Today', value: todayCount, Icon: CalendarDays },
-    { label: 'Batches', value: batches.length, Icon: Layers3 },
-    { label: 'Pending sync', value: activities.filter((activity) => activity.googleSyncStatus !== 'synced').length, Icon: Activity },
-  ]
-  const currentTab = activityTabs.find((tab) => tab.id === activeTab) ?? activityTabs[0]
-  const showOverview = activeTab === 'overview'
+  const showOverview = !currentTab
   const selectedCultureFlask = cultureFlasks.find((flask) => flask.id === cultureFlaskId)
-  const todayAutoclaveCycles = activities.filter((activity) => activity.processType === 'Autoclave run' && new Date(activity.activityDateTime).toDateString() === new Date().toDateString()).length
+  const tabHistory = processHistory?.process === currentTab?.process ? processHistory : null
+  const history = showOverview ? recentActivities : tabHistory?.rows ?? []
+  const historyLoading = showOverview ? dataStatus === 'loading' : !tabHistory
+  const historyError = showOverview ? dataError : tabHistory?.error
+  const selectedEntryBatch = batches.find((batch) => batch.id === entryBatchId)
 
-  if (window.location.pathname === '/lab-scan') {
-    const record = scanPayload?.record
-    const batch = scanPayload?.kind === 'jar' ? record?.batch : record
+  if (window.location.pathname.endsWith('/lab-scan')) {
+    const batch = scanPayload?.kind === 'jar' ? scanPayload.record.batch : scanPayload?.record
+    const scanActivities = activityTabs.filter((tab) => tab.process && batchProcesses.has(tab.process))
     return (
       <div className="light-lab min-h-screen bg-[#f6f8f4] p-5 text-slate-900">
         <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-xs uppercase tracking-[0.25em] text-emerald-700">Cordyceps Lab</p>
-          {scanError ? <><h1 className="mt-5 text-3xl font-semibold text-slate-900">Label not found</h1><p className="mt-3 text-slate-600">This QR or barcode is invalid or no longer registered.</p></> : record && batch ? <><h1 className="mt-5 text-3xl font-semibold text-slate-900">{scanPayload.kind === 'jar' ? record.jarCode : batch.batchCode}</h1><p className="mt-2 text-slate-600">{batch.currentStage} · {batch.currentLocation || 'Location not recorded'}</p><div className="mt-6 grid gap-3 sm:grid-cols-2"><button onClick={() => { window.location.href = `/?batchId=${batch.id}&process=Inoculation` }} className="min-h-14 rounded-lg bg-emerald-700 font-semibold text-white">Inoculation</button><button onClick={() => { window.location.href = `/?batchId=${batch.id}&process=Incubation%20observation` }} className="min-h-14 rounded-lg border border-slate-300 text-slate-800">Incubation observation</button><button onClick={() => { window.location.href = `/?batchId=${batch.id}&process=Dark-room%20to%20light-room%20transfer` }} className="min-h-14 rounded-lg border border-slate-300 text-slate-800">Dark-to-light transfer</button><button onClick={() => { window.location.href = `/?batchId=${batch.id}&process=Harvest` }} className="min-h-14 rounded-lg border border-slate-300 text-slate-800">Harvest</button><button onClick={() => { window.location.href = `/?batchId=${batch.id}&process=Contamination%20observation` }} className="min-h-14 rounded-lg border border-rose-300 text-rose-800">Contamination</button></div></> : <p className="mt-6 text-slate-600">Looking up label...</p>}
+          {scanError ? (
+            <div role="alert"><h1 className="mt-5 text-3xl font-semibold text-slate-900">Label lookup failed</h1><p className="mt-3 text-slate-600">{scanError}</p></div>
+          ) : scanPayload && batch ? (
+            <>
+              <h1 className="mt-5 text-3xl font-semibold text-slate-900">{scanPayload.kind === 'jar' ? scanPayload.record.jarCode : batch.batchCode}</h1>
+              <p className="mt-2 text-slate-600">{scanPayload.record.currentStage} · {scanPayload.record.currentLocation || 'Location not recorded'}</p>
+              {scanPayload.kind === 'jar' && <p className="mt-1 text-sm text-slate-600">Batch {batch.batchCode}</p>}
+              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                {scanActivities.map((tab) => {
+                  const params = new URLSearchParams({ batchId: batch.id, process: tab.process! })
+                  if (scanPayload.kind === 'jar') {
+                    params.set('jarId', scanPayload.record.id)
+                    params.set('jarCode', scanPayload.record.jarCode)
+                  }
+                  return <a key={tab.id} href={`./?${params}`} className="grid min-h-14 place-items-center rounded-lg border border-slate-300 font-medium text-slate-800 hover:bg-slate-50">{tab.label}</a>
+                })}
+              </div>
+              {scanPayload.kind === 'batch' && Boolean(batch.jars?.length) && (
+                <details className="mt-6 rounded-lg border border-slate-200 p-4">
+                  <summary className="cursor-pointer font-semibold text-slate-900">Registered jars ({batch.jars?.length})</summary>
+                  <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+                    {batch.jars?.map((jar) => (
+                      <li key={jar.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                        <a href={scanPath(jar.qrToken)} className="font-medium text-emerald-700 underline">{jar.jarCode}</a>
+                        <span className="text-slate-600">{jar.currentStage} · {jar.status}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          ) : <p className="mt-6 text-slate-600">Looking up label…</p>}
         </div>
       </div>
     )
@@ -561,7 +674,7 @@ function App() {
               <button onClick={() => setSettings((current) => ({ ...current, sensors: current.sensors.filter((_, itemIndex) => itemIndex !== index) }))} aria-label={`Remove ${sensor.metric} sensor`} title="Remove sensor" className="min-h-11 rounded-lg border border-slate-300 p-2 text-slate-600"><Trash2 className="h-5 w-5" /></button>
             </div>)}</div>
           </section>
-          <p className="mt-5 text-sm text-slate-600">Defaults are stored in this browser. Timestamps are filled from the current local time. HA add-on sensor reads use its Supervisor token.</p>
+          <p className="mt-5 text-sm text-slate-600">Defaults are stored in this browser. New entries default to the browser’s local time and can be edited before saving. HA add-on sensor reads use its Supervisor token.</p>
         </section>
       </div>
     )
@@ -574,7 +687,7 @@ function App() {
           <div><p className="text-xs uppercase tracking-[0.25em] text-emerald-700">Cordyceps Lab</p><h1 className="mt-2 text-2xl font-semibold text-slate-900">Cultivation logbook</h1></div>
           <div className="flex flex-wrap items-center gap-2">
             <a href="#reports" className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-400/10 px-4 font-semibold text-amber-200 hover:bg-amber-400/20"><ChartNoAxesCombined className="h-5 w-5" aria-hidden="true" /> Reports</a>
-            <button onClick={() => setAppMode('f43')} className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-50 px-4 font-semibold text-amber-900 hover:bg-amber-100"><FlaskConical className="h-5 w-5" /> F43 Lab Console</button><button onClick={() => { void refresh().catch(() => undefined) }} disabled={dataStatus === 'loading'} aria-label="Refresh API records" title="Refresh API records" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${dataStatus === 'loading' ? 'animate-spin' : ''}`} /> Refresh</button><button onClick={() => setShowConfig(true)} aria-label="Config" title="Config" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700"><Settings className="h-5 w-5" /> Config</button>{currentTab.process && <button onClick={() => openActivity(currentTab.process!)} className="flex min-h-12 items-center gap-2 rounded-lg bg-emerald-700 px-4 font-semibold text-white"><ClipboardList className="h-5 w-5" /> Log {currentTab.label}</button>}</div>
+            <button onClick={() => setAppMode('f43')} className="flex min-h-12 items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-50 px-4 font-semibold text-amber-900 hover:bg-amber-100"><FlaskConical className="h-5 w-5" /> F43 Lab Console</button><button onClick={() => { void refresh().then(replayPendingActivities).catch(() => undefined) }} disabled={dataStatus === 'loading'} aria-label="Refresh API records" title="Refresh API records" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${dataStatus === 'loading' ? 'animate-spin' : ''}`} /> Refresh</button><button onClick={() => setShowConfig(true)} aria-label="Config" title="Config" className="flex min-h-12 items-center gap-2 rounded-lg border border-slate-300 px-4 text-slate-700"><Settings className="h-5 w-5" /> Config</button></div>
         </header>
 
         <nav aria-label="Cultivation process" role="tablist" className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
@@ -588,21 +701,18 @@ function App() {
 
         {showOverview && <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" className="mb-6 space-y-5">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-400">F43 lab console</p><h2 className="mt-1 text-2xl font-semibold text-slate-100">Operational overview</h2><p className="mt-1 text-sm text-slate-400">Saved batches, activities, flask records, and sensor snapshots from this app’s API.</p></div>
+            <div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-400">F43 lab console</p><h2 className="mt-1 text-2xl font-semibold text-slate-100">Operational overview</h2><p className="mt-1 text-sm text-slate-400">Recent batch activity, flask inventory, and environmental records.</p></div>
             <p className="text-sm text-slate-400">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
           </div>
 
           {dataStatus === 'loading' && <p role="status" className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-300">Loading saved API records…</p>}
           {dataStatus === 'error' && <div role="alert" className="rounded-lg border border-rose-400/40 bg-rose-400/10 px-4 py-3 text-sm text-rose-200"><p className="font-semibold">API records unavailable</p><p className="mt-1">{dataError} Dashboard metrics are withheld until records load successfully.</p></div>}
-          {dataStatus === 'ready' && <p className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 px-4 py-2 text-xs text-emerald-200">API records loaded · all counts below reflect saved app records. Sensor values are shown only when a persisted snapshot exists.</p>}
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-3">
             {[
-              { label: 'Active batches', value: dataStatus === 'ready' ? activeBatches.length : '—', note: 'status: active', Icon: Layers3 },
-              { label: 'Today’s activities', value: dataStatus === 'ready' ? todayCount : '—', note: 'local calendar day', Icon: CalendarDays },
+              { label: 'Active batches', value: dataStatus === 'ready' ? activeBatches.length : '—', note: 'Open batch records', Icon: Layers3 },
               { label: 'Culture flasks', value: dataStatus === 'ready' ? cultureFlasks.length : '—', note: 'inventory · separate from batches', Icon: FlaskConical },
-              { label: 'Active jars', value: dataStatus === 'ready' ? jarsAvailable ? activeJarCount : '—' : '—', note: dataStatus !== 'ready' ? 'API records not loaded' : jarsAvailable ? 'from batch jar records' : 'not included in API response', Icon: Beaker },
-              { label: 'Recent yield', value: dataStatus !== 'ready' ? '—' : yieldSummary || 'No yield recorded', note: harvestWithYield ? `Harvest · ${new Date(harvestWithYield.activityDateTime).toLocaleDateString('en-IN')}` : 'from saved harvest details only', Icon: Gauge },
+              { label: 'Active labeled jars', value: dataStatus === 'ready' ? jarsAvailable ? activeJarCount : '—' : '—', note: dataStatus !== 'ready' ? 'API records not loaded' : jarsAvailable ? 'From individual jar records' : 'Jar records unavailable', Icon: Beaker },
             ].map(({ label, value, note, Icon }) => <article key={label} className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
               <div className="flex items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-400"><span>{label}</span><Icon className="h-4 w-4 shrink-0 text-amber-400" /></div>
               <p className="mt-3 break-words text-2xl font-semibold text-slate-100">{value}</p><p className="mt-1 text-xs text-slate-500">{note}</p>
@@ -612,7 +722,6 @@ function App() {
           <section aria-labelledby="checkpoint-heading" className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
             <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-800 px-4 py-4 sm:px-5">
               <div><h3 id="checkpoint-heading" className="font-semibold text-slate-100">Operational checkpoints</h3><p className="mt-1 text-xs text-slate-400">{focusBatch ? `Batch context: ${focusBatch.batchCode} · ${focusBatch.currentStage}` : 'No batch record to anchor batch-specific activity yet.'}</p></div>
-              <span className="text-xs text-slate-500">Saved events only · checkpoints open existing workflows</span>
             </div>
             <div className="grid gap-px bg-slate-800 sm:grid-cols-2 lg:grid-cols-5">
               {checkpointCards.map((step) => <article key={step.id} className="flex min-h-44 flex-col bg-slate-950/60 p-4">
@@ -648,101 +757,141 @@ function App() {
 
             <section aria-labelledby="environment-heading" className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-emerald-300">Persisted snapshot</p><h3 id="environment-heading" className="mt-1 text-lg font-semibold text-slate-100">Environment</h3></div>{latestSnapshot && dataStatus === 'ready' && <p className="text-right text-xs text-slate-400">{latestSnapshot.snapshot.roomLocation || 'Unspecified room'}<br />{new Date(latestSnapshot.capturedAt).toLocaleString('en-IN')}</p>}</div>
-              <p className="mt-1 text-xs text-slate-400">{latestSnapshot && dataStatus === 'ready' ? `Captured with ${activityLabel(latestSnapshot.activity)} · not a live sensor view` : 'No current sensor readings are inferred from configuration alone.'}</p>
+              <p className="mt-1 text-xs text-slate-400">{latestSnapshot && dataStatus === 'ready' ? `Captured with ${activityLabel(latestSnapshot.activity)}` : 'Readings appear after a mapped sensor is captured with an activity.'}</p>
               <div className="mt-4 grid gap-2 sm:grid-cols-2">
                 {sensorMetrics.map(({ key, label, unit, valueField, statusField, Icon }) => {
                   const snapshot = latestSnapshot?.snapshot
-                  const matchingMapping = settings.sensors.some((sensor) => sensor.metric === key && sensor.roomLocation === snapshot?.roomLocation && sensor.entityId.trim())
                   const value = snapshot?.[valueField]
                   const status = snapshot?.[statusField]
                   let reading = 'No mapping configured'
                   if (dataStatus !== 'ready') reading = 'API records unavailable'
                   else if (!snapshot) reading = settings.sensors.some((sensor) => sensor.metric === key && sensor.entityId.trim()) ? 'Configured · awaiting saved snapshot' : 'No mapping configured'
                   else if (status === 'unavailable') reading = 'Unavailable at last capture'
-                  else if (status === 'missing') reading = matchingMapping ? 'Configured · not captured' : 'Not mapped at capture'
+                  else if (status === 'missing') reading = 'Not mapped at capture'
                   else if (value !== null && value !== undefined) reading = `${value} ${unit}`
-                  else reading = matchingMapping ? 'Configured · no value saved' : 'No reading saved'
+                  else reading = 'No reading saved'
                   return <article key={key} className="flex min-h-20 items-center gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
                     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-slate-900 text-emerald-300"><Icon className="h-4 w-4" /></span>
                     <div className="min-w-0"><p className="text-xs text-slate-400">{label}</p><p className="mt-1 break-words text-sm font-medium text-slate-100">{reading}</p></div>
                   </article>
                 })}
               </div>
-              {dataStatus === 'ready' && !latestSnapshot && <p className="mt-3 rounded-md border border-dashed border-slate-700 p-3 text-xs text-slate-400">No server-persisted sensor snapshot is available yet. Mappings are configuration only until an activity captures them.</p>}
             </section>
           </div>
         </section>}
 
         <AnimatePresence mode="wait">
-          {!showOverview && (
+          {currentTab && (
           <motion.section key={currentTab.id} id={`panel-${currentTab.id}`} role="tabpanel" aria-labelledby={`tab-${currentTab.id}`} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }} className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
             <div className="mb-5 flex items-start gap-3"><currentTab.Icon className="mt-1 h-6 w-6 shrink-0 text-emerald-700" /><div><h2 className="text-lg font-semibold text-slate-900">{currentTab.label}</h2><p className="mt-1 text-sm text-slate-600">{currentTab.description}</p></div></div>
             {currentTab.id === 'liquid-culture' ? <div className="grid gap-6 xl:grid-cols-[0.85fr_1.15fr]">
               <div className="grid content-start gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <label className="field">500 ml flask<select value={cultureFlaskId} onChange={(event) => setCultureFlaskId(event.target.value)}><option value="">Select flask</option>{cultureFlasks.map((flask) => <option key={flask.id} value={flask.id}>{flask.flaskCode} · {flask.status}</option>)}</select></label>
+                <form className="grid gap-4" onSubmit={saveCultureFlaskActivity}>
+                <label className="field">Flask<select required value={cultureFlaskId} onChange={(event) => {
+                  setCultureFlaskId(event.target.value)
+                  setFlaskDateTime(localNow())
+                }}><option value="">Select flask</option>{cultureFlasks.map((flask) => <option key={flask.id} value={flask.id}>{flask.flaskCode} · {flask.status}</option>)}</select></label>
                 <label className="field">Liquid culture action<select value={cultureFlaskAction} onChange={(event) => setCultureFlaskAction(event.target.value)}><option>Liquid culture preparation</option><option>Liquid culture inoculation</option><option>Liquid culture observation</option><option>Liquid culture contamination</option><option>Liquid culture use</option></select></label>
+                <label className="field">Activity date and time<input type="datetime-local" required value={flaskDateTime} onChange={(event) => setFlaskDateTime(event.target.value)} /></label>
+                <label className="field">Operator<input required maxLength={120} value={flaskOperator ?? settings.operatorName} onChange={(event) => setFlaskOperator(event.target.value)} /></label>
                 <label className="field">Strain<input value={cultureFlaskStrain} onChange={(event) => setCultureFlaskStrain(event.target.value)} /></label>
                 <label className="field">Source culture<input value={cultureFlaskSource} onChange={(event) => setCultureFlaskSource(event.target.value)} placeholder="Parent culture or batch" /></label>
-                <label className="field">Notes<textarea value={cultureFlaskNotes} onChange={(event) => setCultureFlaskNotes(event.target.value)} rows={2} /></label>
-                <button disabled={saving || !cultureFlasks.length} onClick={saveCultureFlaskActivity} className="min-h-12 rounded-lg bg-emerald-700 px-4 font-semibold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Log flask activity'}</button>
-                {selectedCultureFlask && <section className="border-t border-slate-200 pt-4"><h3 className="mb-3 font-semibold text-slate-900">History · {selectedCultureFlask.flaskCode}</h3>{selectedCultureFlask.logs.length === 0 ? <p className="text-sm text-slate-500">No entries recorded yet.</p> : <div className="space-y-3">{selectedCultureFlask.logs.map((log) => <article key={log.id} className="border-l-2 border-emerald-600 pl-3"><p className="font-medium text-slate-800">{log.action}</p><p className="text-xs text-slate-500">{new Date(log.activity.activityDateTime || log.createdAt).toLocaleString('en-IN')}</p>{log.activity.notes && <p className="mt-1 text-sm text-slate-600">{log.activity.notes}</p>}{log.activity.sensorSnapshots.map((snapshot) => <p key={`${log.id}-${snapshot.roomLocation}`} className="mt-1 text-xs text-slate-500">{snapshot.roomLocation}: {snapshotSummary(snapshot)}</p>)}</article>)}</div>}</section>}
+                <label className="field">Notes<textarea value={cultureFlaskNotes} onChange={(event) => setCultureFlaskNotes(event.target.value)} maxLength={5000} rows={2} /></label>
+                <button type="submit" disabled={saving || !cultureFlasks.length} className="min-h-12 rounded-lg bg-emerald-700 px-4 font-semibold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Log flask activity'}</button>
+                </form>
+                {selectedCultureFlask && <section className="border-t border-slate-200 pt-4"><h3 className="mb-3 font-semibold text-slate-900">History · {selectedCultureFlask.flaskCode}</h3>{selectedCultureFlask.logs.length === 0 ? <p className="text-sm text-slate-500">No entries recorded yet.</p> : <div className="space-y-3">{selectedCultureFlask.logs.map((log) => <article key={log.id} className="border-l-2 border-emerald-600 pl-3"><p className="font-medium text-slate-800">{log.action}</p><p className="text-xs text-slate-500">{formatDateTime(log.activity.activityDateTime || log.createdAt)}{log.activity.operator ? ` · ${log.activity.operator}` : ''}</p>{log.activity.notes && <p className="mt-1 text-sm text-slate-600">{log.activity.notes}</p>}{log.activity.sensorSnapshots.map((snapshot) => <p key={`${log.id}-${snapshot.roomLocation}`} className="mt-1 text-xs text-slate-500">{snapshot.roomLocation}: {snapshotSummary(snapshot)}</p>)}</article>)}</div>}</section>}
               </div>
-              <div className="overflow-x-auto"><table className="w-full min-w-[58rem] text-left text-sm"><thead><tr className="border-b border-slate-200 text-slate-500"><th className="p-3">Flask</th><th className="p-3">Strain</th><th className="p-3">Source</th><th className="p-3">Prepared</th><th className="p-3">Status</th><th className="p-3">Notes / last action</th></tr></thead><tbody>{dataStatus !== 'ready' ? <tr><td colSpan={6} className="p-4 text-slate-500">{dataStatus === 'loading' ? 'Loading flask records…' : 'Flask records are unavailable until the API responds.'}</td></tr> : cultureFlasks.length === 0 ? <tr><td colSpan={6} className="p-4 text-slate-500">No flask inventory records returned by the API.</td></tr> : cultureFlasks.map((flask) => <tr key={flask.id} className="border-b border-slate-100 align-top"><td className="p-3 font-semibold text-slate-900">{flask.flaskCode}<span className="ml-2 text-xs font-normal text-slate-500">{flask.capacityMl} ml</span></td><td className="p-3 text-slate-700">{flask.strain}</td><td className="p-3 text-slate-700">{flask.sourceCulture || '—'}</td><td className="p-3 text-slate-700">{flask.preparedAt ? new Date(flask.preparedAt).toLocaleDateString('en-IN') : '—'}</td><td className="p-3 text-slate-700">{flask.status}</td><td className="p-3 text-slate-600"><span>{flask.logs[0]?.action || 'No action'}</span>{flask.notes && <span className="mt-1 block text-xs">{flask.notes}</span>}</td></tr>)}</tbody></table></div>
-            </div> : <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-emerald-50 p-4"><div><p className="font-medium text-slate-900">{currentTab.id === 'autoclave' ? `Today’s autoclave cycles: ${todayAutoclaveCycles} of 3` : currentTab.process}</p><p className="mt-1 text-sm text-slate-600">{settings.sensors.filter((sensor) => sensor.entityId.trim()).length} sensor mappings will be read when you save.</p></div>{currentTab.process && <button onClick={() => openActivity(currentTab.process!)} className="min-h-11 rounded-lg bg-emerald-700 px-4 font-semibold text-white">Log {currentTab.label}</button>}</div>}
+              <div className="overflow-x-auto"><table className="w-full min-w-[58rem] text-left text-sm"><thead><tr className="border-b border-slate-200 text-slate-500"><th className="p-3">Flask</th><th className="p-3">Strain</th><th className="p-3">Source</th><th className="p-3">Prepared</th><th className="p-3">Status</th><th className="p-3">Last activity</th></tr></thead><tbody>{dataStatus !== 'ready' ? <tr><td colSpan={6} className="p-4 text-slate-500">{dataStatus === 'loading' ? 'Loading flask records…' : 'Flask records are unavailable until the API responds.'}</td></tr> : cultureFlasks.length === 0 ? <tr><td colSpan={6} className="p-4 text-slate-500">No flask inventory records returned by the API.</td></tr> : cultureFlasks.map((flask) => <tr key={flask.id} className="border-b border-slate-100 align-top"><td className="p-3 font-semibold text-slate-900">{flask.flaskCode}<span className="ml-2 text-xs font-normal text-slate-500">{flask.capacityMl} ml</span></td><td className="p-3 text-slate-700">{flask.strain}</td><td className="p-3 text-slate-700">{flask.sourceCulture || '—'}</td><td className="p-3 text-slate-700">{flask.preparedAt ? new Date(flask.preparedAt).toLocaleDateString('en-IN') : '—'}</td><td className="p-3 text-slate-700">{flask.status}</td><td className="p-3 text-slate-600"><span>{flask.logs[0]?.action || 'No action'}</span></td></tr>)}</tbody></table></div>
+            </div> : <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => currentTab.process && openActivity(currentTab.process)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 font-semibold text-white"><ClipboardList className="h-4 w-4" /> Log {currentTab.label}</button>
+              {currentTab.id === 'autoclave' && <>
+                <button type="button" onClick={() => openActivity('Fill jars with rice')} className="min-h-11 rounded-lg border border-slate-300 px-4 text-slate-700">Log rice preparation</button>
+                <button type="button" onClick={() => openActivity('Fill jars with nutritional broth')} className="min-h-11 rounded-lg border border-slate-300 px-4 text-slate-700">Log broth preparation</button>
+              </>}
+            </div>}
           </motion.section>
           )}
         </AnimatePresence>
 
         {feedback && <div className={`mb-5 flex items-center gap-3 rounded-xl border px-4 py-3 ${feedback.kind === 'success' ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-200' : 'border-rose-400/40 bg-rose-400/10 text-rose-200'}`}>{feedback.kind === 'success' ? <Check /> : <X />}{feedback.text}</div>}
 
-        {!showOverview && <section className="mb-6 grid gap-4 sm:grid-cols-3">
-          {stats.map(({ label, value, Icon }) => <div key={label} className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5"><div className="flex items-center justify-between text-slate-400"><span>{label}</span><Icon className="h-5 w-5 text-cyan-400" /></div><div className="mt-2 text-3xl font-semibold text-slate-900">{value}</div></div>)}
-        </section>}
-
-        <main className="grid gap-6 xl:grid-cols-[0.9fr_1.1fr]">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">Daily batches</h2><span className="text-sm text-slate-500">{dataStatus === 'ready' ? batches.length : '—'}</span></div>{dataStatus !== 'ready' ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">{dataStatus === 'loading' ? 'Loading batch records…' : 'Batch records are unavailable until the API responds.'}</p> : batches.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Start today’s batch in the Autoclave card.</p> : <div className="space-y-3">{batches.map((batch) => <div key={batch.id} className="rounded-xl border border-slate-200 bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs uppercase tracking-[0.15em] text-emerald-700">{batch.batchCode}</p><p className="mt-1 text-slate-600">{batch.jarCount} jars · {batch.activityLogs?.filter((log) => log.processType === 'Autoclave run').length ?? 0} autoclave cycles</p></div><span className="rounded-full border border-slate-200 px-3 py-1 text-sm text-slate-700">{batch.currentStage}</span></div><div className="mt-4 flex gap-2"><button onClick={() => setLabelBatch(batch)} aria-label={`Print label for ${batch.batchCode}`} title="Print label" className="flex min-h-11 items-center gap-2 rounded-lg border border-emerald-700/30 px-3 text-emerald-800"><QrCode className="h-4 w-4" /> Label</button><a href={`/lab-scan?t=${batch.qrToken}`} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-3 text-slate-700"><ScanLine className="h-4 w-4" /> Scan</a></div></div>)}</div>}</section>
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">Recent activities</h2><FlaskConical className="h-5 w-5 text-emerald-700" /></div><div className="divide-y divide-slate-100">{dataStatus !== 'ready' ? <p className="py-3 text-slate-500">{dataStatus === 'loading' ? 'Loading activity records…' : 'Activity records are unavailable until the API responds.'}</p> : activities.length === 0 ? <p className="py-3 text-slate-500">No saved activities yet.</p> : activities.slice(0, 8).map((activity) => {
+        {(showOverview || currentTab?.process) && <main className={`grid gap-6 ${showOverview ? 'xl:grid-cols-[0.9fr_1.1fr]' : ''}`}>
+          {showOverview && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">Recent batches</h2><span className="text-sm text-slate-500">{dataStatus === 'ready' ? batches.length : '—'}</span></div>{dataStatus !== 'ready' ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">{dataStatus === 'loading' ? 'Loading batch records…' : 'Batch records are unavailable until the API responds.'}</p> : batches.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Start today’s batch in the Autoclave card.</p> : <div className="space-y-3">{batches.slice(0, 6).map((batch) => <div key={batch.id} className="rounded-xl border border-slate-200 bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs uppercase tracking-[0.15em] text-emerald-700">{batch.batchCode}</p><p className="mt-1 text-slate-600">{batch.jarCount} jars{batch.currentLocation && ` · ${batch.currentLocation}`}</p></div><span className="rounded-full border border-slate-200 px-3 py-1 text-sm text-slate-700">{batch.currentStage}</span></div><div className="mt-4 flex gap-2"><button onClick={() => setLabelBatch(batch)} aria-label={`Print label for ${batch.batchCode}`} title="Print label" className="flex min-h-11 items-center gap-2 rounded-lg border border-emerald-700/30 px-3 text-emerald-800"><QrCode className="h-4 w-4" /> Label</button><a href={scanPath(batch.qrToken)} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-3 text-slate-700"><ScanLine className="h-4 w-4" /> Scan</a></div></div>)}</div>}</section>}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">{showOverview ? 'Recent activities' : `${currentTab?.label} history`}</h2><a href="#reports" className="text-sm font-medium text-emerald-700 hover:underline">All reports</a></div>
+            <div className="divide-y divide-slate-100">
+              {historyLoading ? <p role="status" className="py-3 text-slate-500">Loading activity records…</p> : historyError ? <p role="alert" className="py-3 text-slate-500">{historyError}</p> : history.length === 0 ? <p className="py-3 text-slate-500">No recent entries.</p> : history.slice(0, 8).map((activity) => {
             const isExpanded = expandedActivityId === activity.id
             const details = activityDetailEntries(activity)
             return <article key={activity.id} className="py-2">
               <button type="button" aria-expanded={isExpanded} aria-controls={`activity-details-${activity.id}`} onClick={() => setExpandedActivityId(isExpanded ? null : activity.id)} className="w-full rounded-lg px-3 py-3 text-left hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700">
-                <span className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium text-slate-900">{activityLabel(activity)}</span><span className="text-xs text-slate-500">{new Date(activity.activityDateTime).toLocaleString('en-IN')}</span></span>
-                <span className="mt-1 block text-sm text-slate-600">{activity.batch?.batchCode || activity.cultureFlaskLog?.flask.flaskCode || 'Unassigned'} · {isExpanded ? 'Hide details' : 'View details'}</span>
+                <span className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium text-slate-900">{activityLabel(activity)}</span><span className="text-xs text-slate-500">{formatDateTime(activity.activityDateTime)}</span></span>
+                <span className="mt-1 block text-sm text-slate-600">{[activity.batch?.batchCode, activity.jar?.jarCode, activity.cultureFlaskLog?.flask.flaskCode].filter(Boolean).join(' · ') || 'No batch or vessel'} · {isExpanded ? 'Hide details' : 'View details'}</span>
               </button>
               {isExpanded && <div id={`activity-details-${activity.id}`} className="mx-3 mb-3 space-y-3 rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
-                <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2"><div><dt className="text-xs uppercase text-slate-500">Operator</dt><dd>{activity.operator || 'Not recorded'}</dd></div><div><dt className="text-xs uppercase text-slate-500">Sync</dt><dd>{activity.googleSyncStatus}</dd></div></dl>
+                <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2"><div><dt className="text-xs uppercase text-slate-500">Operator</dt><dd>{activity.operator || 'Not recorded'}</dd></div></dl>
                 {activity.notes && <div><h3 className="text-xs uppercase text-slate-500">Notes</h3><p className="mt-1 whitespace-pre-wrap">{activity.notes}</p></div>}
-                {details.length > 0 && <div><h3 className="text-xs uppercase text-slate-500">Entry details</h3><dl className="mt-1 grid gap-x-4 gap-y-2 sm:grid-cols-2">{details.map(([key, value]) => <div key={key}><dt className="text-slate-500">{key.replace(/([A-Z])/g, ' $1')}</dt><dd className="break-words">{displayDetailValue(value)}</dd></div>)}</dl></div>}
+                {details.length > 0 && <div><h3 className="text-xs uppercase text-slate-500">Entry details</h3><dl className="mt-1 grid gap-x-4 gap-y-2 sm:grid-cols-2">{details.map(([key, value]) => <div key={key}><dt className="text-slate-500">{entryFields[activity.processType || activity.type]?.find(([field]) => field === key)?.[1] ?? key.replace(/([A-Z])/g, ' $1')}</dt><dd className="break-words">{displayDetailValue(value)}</dd></div>)}</dl></div>}
                 {activity.sensorSnapshots?.length ? <div><h3 className="text-xs uppercase text-slate-500">Environment at entry</h3><div className="mt-1 space-y-1">{activity.sensorSnapshots.map((snapshot) => <p key={`${activity.id}-${snapshot.roomLocation}`}>{snapshot.roomLocation}: {snapshotSummary(snapshot)}</p>)}</div></div> : <p className="text-xs text-slate-500">No sensor snapshot attached.</p>}
               </div>}
             </article>
           })}</div></section>
-        </main>
+        </main>}
       </div>
 
       {selectedProcess && (
         <div className="fixed inset-0 z-20 overflow-y-auto bg-slate-950/90 p-4 backdrop-blur-sm">
-          <div className="mx-auto max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl sm:p-7">
+          <form role="dialog" aria-modal="true" aria-labelledby="entry-title" onSubmit={saveActivity} className="mx-auto max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl sm:p-7">
             <div className="mb-5 flex items-start justify-between">
-              <div><p className="text-xs uppercase tracking-[0.25em] text-cyan-400">Add activity</p><h2 className="mt-2 text-2xl font-semibold text-slate-900">{selectedProcess}</h2></div>
-              <button onClick={() => setSelectedProcess(null)} aria-label="Close activity" className="rounded-lg p-3 text-slate-400"><X /></button>
-            </div>
-            <div className="mb-5 grid gap-3 sm:grid-cols-2">
+              <h2 id="entry-title" className="mt-2 text-2xl font-semibold text-slate-900">{selectedProcess}</h2>
+              <button type="button" onClick={() => setSelectedProcess(null)} disabled={saving} aria-label="Close activity" className="rounded-lg p-3 text-slate-400"><X /></button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="field">Activity date and time<input type="datetime-local" value={activityDateTime} readOnly /></label>
-              <label className="field">Operator<input value={settings.operatorName} readOnly placeholder="Set in Config" /></label>
-              {selectedProcess !== 'Incubation observation' && <label className="field">Number of jars<input type="number" min="1" max={selectedProcess === 'Autoclave run' ? 75 : undefined} inputMode="numeric" value={jarCount} readOnly /></label>}
-              {detailFields.map(([key, label]) => <label className="field" key={key}>{label}<input value={details[key] || ''} readOnly={key === 'workPerformed' && (selectedProcess === 'Fill jars with rice' || selectedProcess === 'Fill jars with nutritional broth')} onChange={(event) => setDetail(key, event.target.value)} /></label>)}
-              <label className="field sm:col-span-2">Notes<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder="What happened?" /></label>
+              <label className="field">Activity date and time<input type="datetime-local" required value={activityDateTime} onChange={(event) => setActivityDateTime(event.target.value)} /></label>
+              <label className="field">Operator<input required maxLength={120} value={activityOperator ?? settings.operatorName} onChange={(event) => setActivityOperator(event.target.value)} /></label>
+              {selectedProcess === 'Autoclave run' ? (
+                <label className="field">Jars in this load<input type="number" required min="1" max="75" step="1" value={jarCount} onChange={(event) => setJarCount(event.target.value)} /></label>
+              ) : (
+                <div className="field">
+                  <label htmlFor="entry-batch">Batch{batchProcesses.has(selectedProcess) ? '' : ' (optional)'}</label>
+                  <select id="entry-batch" required={batchProcesses.has(selectedProcess)} value={entryBatchId} onChange={(event) => {
+                    setEntryBatchId(event.target.value)
+                    setScannedJar(null)
+                  }}>
+                    <option value="">{batchProcesses.has(selectedProcess) ? 'Select a batch' : 'No batch selected'}</option>
+                    {entryBatchId && !selectedEntryBatch && <option value={entryBatchId}>Batch from scanned label</option>}
+                    {batches.map((batch) => <option key={batch.id} value={batch.id}>{batch.batchCode} · {batch.currentStage}</option>)}
+                  </select>
+                </div>
+              )}
+              {scannedJar && <div className="field"><span>Scanned jar</span><p className="rounded-lg border border-slate-700 px-3 py-2">{scannedJar.code}</p></div>}
+              {selectedProcess === 'Inoculation' && <div className="field">
+                <label htmlFor="entry-flask">Source flask (optional)</label>
+                <select id="entry-flask" value={inoculationFlaskId} onChange={(event) => setInoculationFlaskId(event.target.value)}>
+                  <option value="">No inventory flask selected</option>
+                  {cultureFlasks.map((flask) => <option key={flask.id} value={flask.id}>{flask.flaskCode} · {flask.status}</option>)}
+                </select>
+              </div>}
+              {entryFields[selectedProcess]?.map(([key, label, input]) => (
+                <label className="field" key={key}>{label}
+                  <input
+                    type={input === 'time' ? 'time' : input ? 'number' : 'text'}
+                    min={(input === 'integer' || input === 'decimal') && key !== 'observedTemperatureC' ? 0 : undefined}
+                    step={input === 'decimal' ? 'any' : undefined}
+                    value={details[key] || ''}
+                    onChange={(event) => setDetail(key, event.target.value)}
+                  />
+                </label>
+              ))}
+              <label className="field sm:col-span-2">Notes<textarea value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={5000} rows={3} /></label>
             </div>
-            {selectedProcess === 'Autoclave run' && <label className="mt-4 flex items-center gap-3 rounded-xl border border-slate-700 p-4 text-slate-200"><input type="checkbox" checked={settings.createJarLabels} disabled className="h-5 w-5" />Create individual QR labels for every jar</label>}
-            <div className="mt-6 flex justify-end gap-3"><button onClick={() => setSelectedProcess(null)} className="min-h-12 rounded-xl border border-slate-700 px-5 text-slate-300">Cancel</button><button disabled={saving} onClick={saveActivity} className="min-h-12 rounded-xl bg-cyan-400 px-6 font-semibold text-slate-950 disabled:opacity-50">{saving ? 'Saving locally...' : 'Save activity'}</button></div>
-          </div>
+            {selectedProcess === 'Autoclave run' && <p className="mt-4 text-sm text-slate-400">The activity date determines the daily batch. Individual QR labels are {settings.createJarLabels ? 'enabled' : 'disabled'} in Config.</p>}
+            {feedback?.kind === 'error' && <p role="alert" className="mt-4 rounded-lg border border-rose-400/40 p-3 text-sm text-rose-200">{feedback.text}</p>}
+            <div className="mt-6 flex justify-end gap-3"><button type="button" onClick={() => setSelectedProcess(null)} disabled={saving} className="min-h-12 rounded-xl border border-slate-700 px-5 text-slate-300">Cancel</button><button type="submit" disabled={saving} className="min-h-12 rounded-xl bg-cyan-400 px-6 font-semibold text-slate-950 disabled:opacity-50">{saving ? 'Saving…' : 'Save activity'}</button></div>
+          </form>
         </div>
       )}
 
-      {labelBatch && <div className="fixed inset-0 z-30 overflow-y-auto bg-slate-950/90 p-4"><div className="mx-auto max-w-xl rounded-xl bg-white p-8 text-slate-950"><div className="flex justify-end print:hidden"><button onClick={() => setLabelBatch(null)}><X /></button></div><div className="text-center"><p className="text-sm font-semibold uppercase tracking-[0.3em]">Cordyceps Lab</p><h2 className="mt-4 text-4xl font-bold">{labelBatch.batchCode}</h2><img ref={qrRef} alt={`QR code for ${labelBatch.batchCode}`} className="mx-auto my-4 h-48 w-48" /><svg ref={barcodeRef} className="mx-auto max-w-full" /><p className="mt-4 text-sm">Autoclave date: {new Date(labelBatch.createdAt || Date.now()).toLocaleDateString('en-IN')} · {labelBatch.jarCount} jars</p></div><button onClick={() => window.print()} className="print:hidden mt-6 flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 text-white"><Printer className="h-5 w-5" /> Print label</button></div></div>}
+      {labelBatch && <div className="fixed inset-0 z-30 overflow-y-auto bg-slate-950/90 p-4"><div className="mx-auto max-w-xl rounded-xl bg-white p-8 text-slate-950"><div className="flex justify-end print:hidden"><button onClick={() => setLabelBatch(null)}><X /></button></div><div className="text-center"><p className="text-sm font-semibold uppercase tracking-[0.3em]">Cordyceps Lab</p><h2 className="mt-4 text-4xl font-bold">{labelBatch.batchCode}</h2><img ref={qrRef} alt={`QR code for ${labelBatch.batchCode}`} className="mx-auto my-4 h-48 w-48" /><svg ref={barcodeRef} className="mx-auto max-w-full" /><p className="mt-4 text-sm">{labelBatch.jarCount} jars</p></div><button onClick={printLabel} className="print:hidden mt-6 flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 text-white"><Printer className="h-5 w-5" /> Print label</button></div></div>}
     </div>
   )
 }
