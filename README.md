@@ -38,4 +38,4 @@ A Home Assistant-friendly, local-first lab operations console and ISO/GMP SOP re
 4. Toggle **Start on boot**, **Watchdog**, and **Show in sidebar**, then click **Start**.
 
 ## Release
-- Current version: 1.5.0
+- Current version: 1.6.0

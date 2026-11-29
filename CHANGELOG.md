@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.0] - 2026-11-29
+
+### Added
+- Automatic Home Assistant sensor discovery in Config, with a dropdown grouped by reading type, entity refresh, and manual ID entry.
+
+### Changed
+- Sensor capture converts Fahrenheit and Kelvin to Celsius and CO2 readings in ppb to ppm. Conflicting sensor mappings are marked unavailable.
+
 ## [1.5.0] - 2026-11-29
 
 ### Added

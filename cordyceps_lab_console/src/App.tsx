@@ -2,8 +2,9 @@ import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Plus, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Trash2, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
 import F43Console from './F43Console'
+import SensorSettings, { type SensorInput } from './SensorSettings'
 import { apiUrl, readJson } from './api'
 
 type Batch = {
@@ -147,12 +148,6 @@ const requestId = () => {
 
 const pendingActivitiesKey = 'cordyceps.pendingActivities'
 const settingsKey = 'cordyceps.labSettings'
-
-type SensorInput = {
-  roomLocation: string
-  metric: 'temperature' | 'humidity' | 'co2' | 'lux'
-  entityId: string
-}
 
 type ActivityTab = {
   id: string
@@ -664,16 +659,10 @@ function App() {
             <label className="field sm:col-span-2">Nutrition recipe<input value={settings.nutritionRecipe} onChange={(event) => setSettings((current) => ({ ...current, nutritionRecipe: event.target.value }))} placeholder="Set recipe in Config" /></label>
             <label className="field sm:col-span-2">Nutrition per jar (ml)<input type="number" min="0" step="any" value={settings.nutritionVolumePerJarMl} onChange={(event) => setSettings((current) => ({ ...current, nutritionVolumePerJarMl: event.target.value }))} placeholder="Set amount in Config" /></label>
           </div>
-          <section className="mt-7 border-t border-slate-200 pt-6">
-            <div className="mb-4 flex items-center justify-between gap-3"><div><h2 className="font-semibold text-slate-900">Automatic sensor capture</h2><p className="mt-1 text-sm text-slate-600">Read these Home Assistant entities whenever an activity is saved.</p></div><button onClick={() => setSettings((current) => ({ ...current, sensors: [...current.sensors, { roomLocation: 'Culture room', metric: 'temperature', entityId: '' }] }))} aria-label="Add sensor" title="Add sensor" className="rounded-lg border border-slate-300 p-2 text-slate-700"><Plus className="h-5 w-5" /></button></div>
-            {settings.sensors.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-600">No sensor entities configured.</p>}
-            <div className="space-y-3">{settings.sensors.map((sensor, index) => <div key={`${sensor.roomLocation}-${sensor.metric}-${index}`} className="grid items-end gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[1fr_1fr_2fr_auto]">
-              <label className="field">Room<input value={sensor.roomLocation} onChange={(event) => setSettings((current) => ({ ...current, sensors: current.sensors.map((item, itemIndex) => itemIndex === index ? { ...item, roomLocation: event.target.value } : item) }))} placeholder="Culture room" /></label>
-              <label className="field">Reading<select value={sensor.metric} onChange={(event) => setSettings((current) => ({ ...current, sensors: current.sensors.map((item, itemIndex) => itemIndex === index ? { ...item, metric: event.target.value as SensorInput['metric'] } : item) }))}><option value="temperature">Temperature</option><option value="humidity">Humidity</option><option value="co2">CO2</option><option value="lux">Light</option></select></label>
-              <label className="field">Home Assistant entity<input value={sensor.entityId} onChange={(event) => setSettings((current) => ({ ...current, sensors: current.sensors.map((item, itemIndex) => itemIndex === index ? { ...item, entityId: event.target.value } : item) }))} placeholder="sensor.culture_room_temperature" /></label>
-              <button onClick={() => setSettings((current) => ({ ...current, sensors: current.sensors.filter((_, itemIndex) => itemIndex !== index) }))} aria-label={`Remove ${sensor.metric} sensor`} title="Remove sensor" className="min-h-11 rounded-lg border border-slate-300 p-2 text-slate-600"><Trash2 className="h-5 w-5" /></button>
-            </div>)}</div>
-          </section>
+          <SensorSettings sensors={settings.sensors} setSensors={(update) => setSettings((current) => ({
+            ...current,
+            sensors: update(current.sensors),
+          }))} />
           <p className="mt-5 text-sm text-slate-600">Defaults are stored in this browser. New entries default to the browser’s local time and can be edited before saving. HA add-on sensor reads use its Supervisor token.</p>
         </section>
       </div>

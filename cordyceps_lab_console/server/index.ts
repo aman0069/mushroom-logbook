@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { prisma } from './db'
 import { cultivationReport } from './cultivation-report'
+import { discoverHomeAssistantEntities, homeAssistantConnection, homeAssistantMetrics, normalizeSensorValue, readSensorMeasurement } from './home-assistant'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3001)
@@ -144,7 +145,7 @@ const activityInputSchema = z.object({
   cultureFlaskId: z.string().trim().min(1).optional(),
   sensorInputs: z.array(z.object({
     roomLocation: z.string().trim().min(1).max(80),
-    metric: z.enum(['temperature', 'humidity', 'co2', 'lux']),
+    metric: z.enum(homeAssistantMetrics),
     entityId: z.string().trim().min(1).max(200),
   })).max(24).optional(),
 })
@@ -152,8 +153,7 @@ const activityInputSchema = z.object({
 type SensorInput = NonNullable<z.infer<typeof activityInputSchema>['sensorInputs']>[number]
 
 async function captureSensorSnapshots(sensorInputs: SensorInput[] = []) {
-  const baseUrl = (process.env.HA_URL || process.env.SUPERVISOR_URL || 'http://supervisor/core').replace(/\/$/, '')
-  const token = process.env.HA_TOKEN || process.env.SUPERVISOR_TOKEN
+  const { baseUrl, token } = homeAssistantConnection()
   const metricFields = {
     temperature: ['temperatureC', 'temperatureStatus'],
     humidity: ['humidityRh', 'humidityStatus'],
@@ -171,18 +171,29 @@ async function captureSensorSnapshots(sensorInputs: SensorInput[] = []) {
     { roomLocation: 'Light room', metric: 'lux', entityId: process.env.HA_LIGHT_ROOM_LUX_ENTITY || '' },
   ]
   const sensors = sensorInputs.length ? sensorInputs : defaultSensors.filter((sensor) => sensor.entityId)
-  const read = async (entityId: string | undefined) => {
-    if (!entityId) return { value: null, rawState: null, capturedAt: null, status: 'missing' }
-    if (!token) return { value: null, rawState: null, capturedAt: new Date().toISOString(), status: 'unavailable' }
+  const read = async ({ entityId, metric }: SensorInput) => {
+    const unavailable = { value: null, rawState: null, rawUnit: undefined, capturedAt: new Date().toISOString(), status: 'unavailable' }
+    if (!token) return unavailable
     try {
-      const response = await fetch(`${baseUrl}/api/states/${encodeURIComponent(entityId)}`, { headers: { Authorization: `Bearer ${token}` } })
-      if (!response.ok) return { value: null, rawState: null, capturedAt: new Date().toISOString(), status: 'unavailable' }
-      const state = await response.json() as { state?: string; last_updated?: string }
-      const value = state.state?.trim() ? Number(state.state) : NaN
-      return Number.isFinite(value) ? { value, rawState: state.state ?? null, capturedAt: state.last_updated ?? new Date().toISOString(), status: 'home_assistant' } : { value: null, rawState: state.state ?? null, capturedAt: state.last_updated ?? new Date().toISOString(), status: 'unavailable' }
-    } catch (error) {
-      console.warn('[sensor-read] Home Assistant sensor unavailable', error)
-      return { value: null, rawState: null, capturedAt: new Date().toISOString(), status: 'unavailable' }
+      const response = await fetch(`${baseUrl}/api/states/${encodeURIComponent(entityId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) return unavailable
+      const state = await response.json() as { state?: string; last_updated?: string; attributes?: unknown }
+      const rawState = typeof state.state === 'string' ? state.state : null
+      const numericValue = rawState?.trim() ? Number(rawState) : NaN
+      const measurement = readSensorMeasurement(state.attributes)
+      const valid = Number.isFinite(numericValue) && (!measurement.metric || measurement.metric === metric)
+      return {
+        value: valid ? normalizeSensorValue(metric, numericValue, measurement.unit) : null,
+        rawState,
+        rawUnit: measurement.unit,
+        capturedAt: state.last_updated ?? new Date().toISOString(),
+        status: valid ? 'home_assistant' : 'unavailable',
+      }
+    } catch {
+      return unavailable
     }
   }
 
@@ -190,13 +201,18 @@ async function captureSensorSnapshots(sensorInputs: SensorInput[] = []) {
   return Promise.all([...roomNames].map(async (roomLocation): Promise<SensorSnapshotInput> => {
     const snapshot: SensorSnapshotInput = { roomLocation, temperatureC: null, temperatureStatus: 'missing', humidityRh: null, humidityStatus: 'missing', co2Ppm: null, co2Status: 'missing', lux: null, luxStatus: 'missing', source: 'missing', metadataJson: '{}' }
     const roomSensors = sensors.filter((sensor) => sensor.roomLocation === roomLocation)
-    const readings = await Promise.all(roomSensors.map(async (sensor) => ({ sensor, reading: await read(sensor.entityId) })))
+    const readings = await Promise.all(roomSensors.map(async (sensor) => ({ sensor, reading: await read(sensor) })))
     const metadata: Record<string, unknown> = {}
     for (const { sensor, reading } of readings) {
       const [valueField, statusField] = metricFields[sensor.metric]
       snapshot[valueField] = reading.value
       snapshot[statusField] = reading.status
-      metadata[sensor.metric] = { entityId: sensor.entityId, rawState: reading.rawState, capturedAt: reading.capturedAt }
+      metadata[sensor.metric] = {
+        entityId: sensor.entityId,
+        rawState: reading.rawState,
+        rawUnit: reading.rawUnit,
+        capturedAt: reading.capturedAt,
+      }
     }
     const statuses = readings.map(({ reading }) => reading.status)
     snapshot.source = statuses.some((status) => status === 'home_assistant') ? 'home_assistant' : statuses.some((status) => status === 'unavailable') ? 'unavailable' : 'missing'
@@ -295,6 +311,7 @@ app.get('/api/activities', async (req, res, next) => {
 })
 
 app.get('/api/reports/cultivation', cultivationReport)
+app.get('/api/home-assistant/entities', discoverHomeAssistantEntities)
 
 app.get('/api/lab-scan', async (req, res, next) => {
   try {

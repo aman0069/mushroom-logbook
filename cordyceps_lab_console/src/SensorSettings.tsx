@@ -1,0 +1,153 @@
+import { useEffect, useState } from 'react'
+import { Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { apiUrl, readJson } from './api'
+
+const metricLabels = {
+  temperature: 'Temperature',
+  humidity: 'Humidity',
+  co2: 'CO₂',
+  lux: 'Light',
+}
+
+export type SensorInput = {
+  roomLocation: string
+  metric: keyof typeof metricLabels
+  entityId: string
+}
+
+type Entity = {
+  entityId: string
+  name: string
+  unit: string | null
+  metric: SensorInput['metric'] | null
+}
+
+type Discovery = {
+  status: 'ready' | 'unconfigured'
+  entities: Entity[]
+}
+
+function entityLabel(entity: Entity) {
+  const name = entity.name === entity.entityId ? entity.entityId : `${entity.name} (${entity.entityId})`
+  return entity.unit ? `${name} · ${entity.unit}` : name
+}
+
+export default function SensorSettings({ sensors, setSensors }: {
+  sensors: SensorInput[]
+  setSensors: (update: (current: SensorInput[]) => SensorInput[]) => void
+}) {
+  const [entities, setEntities] = useState<Entity[]>([])
+  const [status, setStatus] = useState<'loading' | 'ready' | 'unconfigured' | 'error'>('loading')
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [manual, setManual] = useState(false)
+
+  useEffect(() => {
+    const request = new AbortController()
+    fetch(apiUrl('home-assistant/entities'), { signal: request.signal, cache: 'no-store' })
+      .then((response) => readJson<Discovery>(response, 'Home Assistant'))
+      .then((discovery) => {
+        if (request.signal.aborted) return
+        setEntities(discovery.entities)
+        setStatus(discovery.status)
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setStatus('error')
+      })
+    return () => request.abort()
+  }, [refreshKey])
+
+  function update(index: number, patch: Partial<SensorInput>) {
+    setSensors((current) => current.map((sensor, position) => position === index ? { ...sensor, ...patch } : sensor))
+  }
+
+  const statusMessage = {
+    loading: 'Discovering Home Assistant sensors…',
+    ready: entities.length ? `${entities.length} ${entities.length === 1 ? 'sensor' : 'sensors'} found.` : 'No sensor entities found in Home Assistant.',
+    unconfigured: 'Home Assistant is disconnected. You can enter entity IDs manually.',
+    error: entities.length ? 'Refresh failed. Showing the last sensor list.' : 'Could not load Home Assistant sensors. Try refreshing or enter entity IDs manually.',
+  }[status]
+
+  const unclassified = entities.filter((entity) => entity.metric === null)
+
+  return (
+    <section className="mt-7 border-t border-slate-200 pt-6" aria-labelledby="sensor-settings-heading">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="sensor-settings-heading" className="font-semibold text-slate-900">Automatic sensor capture</h2>
+          <p className="mt-1 text-sm text-slate-600">Choose the Home Assistant entities to read when you save an activity.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSensors((current) => current.length < 24 ? [...current, { roomLocation: 'Culture room', metric: 'temperature', entityId: '' }] : current)}
+          disabled={sensors.length >= 24}
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-medium text-slate-700 disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" /> Add sensor
+        </button>
+      </div>
+
+      <div className="my-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+        <p role="status">{statusMessage}</p>
+        <button
+          type="button"
+          disabled={status === 'loading'}
+          onClick={() => { setStatus('loading'); setRefreshKey((key) => key + 1) }}
+          className="inline-flex min-h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 font-medium text-slate-700 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-4 w-4 ${status === 'loading' ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh entities
+        </button>
+      </div>
+
+      {sensors.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-600">No sensor entities configured.</p>}
+      {sensors.length > 0 && (
+        <>
+          <label className="mb-3 inline-flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={manual} onChange={(event) => setManual(event.target.checked)} /> Enter entity IDs manually
+          </label>
+          <div className="space-y-3">
+            {sensors.map((sensor, index) => {
+              const matching = entities.filter((entity) => entity.metric === sensor.metric)
+              const current = entities.find((entity) => entity.entityId === sensor.entityId)
+              const showCurrent = sensor.entityId && (!current || (current.metric !== null && current.metric !== sensor.metric))
+              return (
+                <div key={index} className="grid items-end gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_auto]">
+                  <label className="field">Room<input maxLength={80} value={sensor.roomLocation} onChange={(event) => update(index, { roomLocation: event.target.value })} /></label>
+                  <div className="field">
+                    <label htmlFor={`sensor-reading-${index}`}>Reading</label>
+                    <select id={`sensor-reading-${index}`} value={sensor.metric} onChange={(event) => update(index, { metric: event.target.value as SensorInput['metric'] })}>
+                      {Object.entries(metricLabels).map(([metric, label]) => <option key={metric} value={metric}>{label}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`sensor-entity-${index}`}>Home Assistant entity</label>
+                    {manual ? (
+                      <input id={`sensor-entity-${index}`} value={sensor.entityId} maxLength={200} spellCheck={false} autoCapitalize="none" onChange={(event) => update(index, { entityId: event.target.value })} placeholder="sensor.room_temperature" />
+                    ) : (
+                      <select id={`sensor-entity-${index}`} value={sensor.entityId} onChange={(event) => update(index, { entityId: event.target.value })}>
+                        <option value="">Select an entity</option>
+                        {showCurrent && <option value={sensor.entityId}>{current ? entityLabel(current) : sensor.entityId} · current mapping</option>}
+                        {matching.length > 0 && <optgroup label={metricLabels[sensor.metric]}>{matching.map((entity) => <option key={entity.entityId} value={entity.entityId}>{entityLabel(entity)}</option>)}</optgroup>}
+                        {unclassified.length > 0 && <optgroup label="Unclassified sensors">{unclassified.map((entity) => <option key={entity.entityId} value={entity.entityId}>{entityLabel(entity)}</option>)}</optgroup>}
+                      </select>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSensors((currentSensors) => currentSensors.filter((_, position) => position !== index))}
+                    aria-label={`Remove sensor mapping ${index + 1}`}
+                    className="min-h-11 justify-self-start rounded-lg border border-slate-300 p-2 text-slate-600"
+                  >
+                    <Trash2 className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  {!manual && current?.metric && current.metric !== sensor.metric && (
+                    <p className="text-xs text-amber-800 sm:col-span-4">This entity is detected as {metricLabels[current.metric].toLowerCase()}. Check the selected reading.</p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

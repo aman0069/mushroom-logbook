@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { existsSync, rmSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { PrismaClient } from '@prisma/client'
 
@@ -8,6 +10,36 @@ const databasePath = path.resolve('.tmp-api-smoke.db')
 const port = '3123'
 const prismaCli = path.resolve('node_modules/prisma/build/index.js')
 const tsxCli = path.resolve('node_modules/tsx/dist/cli.mjs')
+
+const homeAssistantToken = 'smoke-test-home-assistant-token'
+const homeAssistantStates = [
+  { entity_id: 'sensor.thermometer', state: '77', attributes: { friendly_name: 'A. Thermometer', device_class: 'temperature', unit_of_measurement: '°F' } },
+  { entity_id: 'sensor.lighting', state: 'unavailable', attributes: { friendly_name: 'B. Lighting', unit_of_measurement: 'lx' } },
+  { entity_id: 'sensor.carbon_dioxide', state: '650000', attributes: { friendly_name: 'C. Carbon dioxide', device_class: 'carbon_dioxide', unit_of_measurement: 'ppb' } },
+  { entity_id: 'sensor.kelvin', state: '298.15', attributes: { friendly_name: 'D. Kelvin', unit_of_measurement: 'K' } },
+  { entity_id: 'sensor.filter_battery', state: '88', attributes: { friendly_name: 'E. CO₂ monitor battery', device_class: 'battery', unit_of_measurement: '%' } },
+  { entity_id: 'sensor.manual', state: '15' },
+  { entity_id: 'switch.lights', state: 'on', attributes: { friendly_name: 'Lights' } },
+]
+
+function startHomeAssistantStub() {
+  let rejectCatalog = false
+  const server = createServer((req, res) => {
+    const path = req.url ?? ''
+    const catalog = path === '/core/api/states'
+    if (req.method !== 'GET' || req.headers.authorization !== `Bearer ${homeAssistantToken}` || (catalog && rejectCatalog)) {
+      res.writeHead(403).end(`Private upstream error: ${homeAssistantToken}`)
+      return
+    }
+    const data = catalog ? homeAssistantStates : homeAssistantStates.find(({ entity_id }) => path === `/core/api/states/${entity_id}`)
+    if (!data) {
+      res.writeHead(404).end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
+  })
+  return { server, rejectCatalog: () => { rejectCatalog = true } }
+}
 
 function run(commandName: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   return new Promise<void>((resolve, reject) => {
@@ -28,6 +60,62 @@ async function waitForHealth() {
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
   throw new Error('API did not become healthy')
+}
+
+async function checkHomeAssistant(rejectCatalog: () => void) {
+  const api = `http://127.0.0.1:${port}/api`
+  const endpoint = `${api}/home-assistant/entities`
+  const response = await fetch(endpoint)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), {
+    status: 'ready',
+    entities: [
+      { entityId: 'sensor.thermometer', name: 'A. Thermometer', unit: '°F', metric: 'temperature' },
+      { entityId: 'sensor.lighting', name: 'B. Lighting', unit: 'lx', metric: 'lux' },
+      { entityId: 'sensor.carbon_dioxide', name: 'C. Carbon dioxide', unit: 'ppb', metric: 'co2' },
+      { entityId: 'sensor.kelvin', name: 'D. Kelvin', unit: 'K', metric: 'temperature' },
+      { entityId: 'sensor.filter_battery', name: 'E. CO₂ monitor battery', unit: '%', metric: null },
+      { entityId: 'sensor.manual', name: 'sensor.manual', unit: null, metric: null },
+    ],
+  })
+
+  rejectCatalog()
+  const failure = await fetch(endpoint)
+  assert.equal(failure.status, 502)
+  assert.deepEqual(await failure.json(), { error: 'Home Assistant sensor entities could not be loaded.' })
+
+  const processType = 'Other / custom activity'
+  const clientRequestId = 'smoke-home-assistant-sensors'
+  const capture = await fetch(`${api}/activities`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      processType,
+      clientRequestId,
+      sensorInputs: [
+        { roomLocation: 'Grow room', metric: 'temperature', entityId: 'sensor.thermometer' },
+        { roomLocation: 'Grow room', metric: 'co2', entityId: 'sensor.carbon_dioxide' },
+        { roomLocation: 'Mismatched mapping', metric: 'humidity', entityId: 'sensor.thermometer' },
+        { roomLocation: 'Kelvin mapping', metric: 'temperature', entityId: 'sensor.kelvin' },
+        { roomLocation: 'Manual mapping', metric: 'temperature', entityId: 'sensor.manual' },
+      ],
+    }),
+  })
+  assert.equal(capture.status, 201)
+  const activities = await fetch(`${api}/activities?${new URLSearchParams({ process: processType })}`).then((result) => result.json())
+  const record = activities.find((entry: { clientRequestId: string }) => entry.clientRequestId === clientRequestId)
+  const snapshots = new Map<string, { temperatureC: number | null; co2Ppm: number | null; humidityRh: number | null; humidityStatus: string; metadataJson: string }>(
+    record.sensorSnapshots.map((snapshot: { roomLocation: string }) => [snapshot.roomLocation, snapshot]),
+  )
+  const growRoom = snapshots.get('Grow room')!
+  assert.equal(growRoom.temperatureC, 25)
+  assert.equal(growRoom.co2Ppm, 650)
+  assert.equal(JSON.parse(growRoom.metadataJson).temperature.rawUnit, '°F')
+  assert.equal(snapshots.get('Kelvin mapping')?.temperatureC, 25)
+  assert.equal(snapshots.get('Manual mapping')?.temperatureC, 15)
+  assert.equal(snapshots.get('Mismatched mapping')?.humidityRh, null)
+  assert.equal(snapshots.get('Mismatched mapping')?.humidityStatus, 'unavailable')
 }
 
 async function checkCultivationReport(batchId: string) {
@@ -215,9 +303,24 @@ async function checkTraceability(otherBatchId: string, flaskId: string, backdate
 async function main() {
   if (existsSync(databasePath)) rmSync(databasePath)
   await run(process.execPath, [prismaCli, 'db', 'push', '--skip-generate', '--accept-data-loss'], { DATABASE_URL: `file:${databasePath}` })
-  const server: ChildProcess = spawn(process.execPath, [tsxCli, 'server/index.ts'], { env: { ...process.env, DATABASE_URL: `file:${databasePath}`, PORT: port }, stdio: 'inherit' })
+  const homeAssistant = startHomeAssistantStub()
+  await new Promise<void>((resolve, reject) => {
+    homeAssistant.server.once('error', reject).listen(0, '127.0.0.1', resolve)
+  })
+  const homeAssistantPort = (homeAssistant.server.address() as AddressInfo).port
+  const server: ChildProcess = spawn(process.execPath, [tsxCli, 'server/index.ts'], {
+    env: {
+      ...process.env,
+      DATABASE_URL: `file:${databasePath}`,
+      PORT: port,
+      HA_URL: `http://127.0.0.1:${homeAssistantPort}/core/`,
+      HA_TOKEN: homeAssistantToken,
+    },
+    stdio: 'inherit',
+  })
   try {
     await waitForHealth()
+    await checkHomeAssistant(homeAssistant.rejectCatalog)
     const missingRequestId = await fetch(`http://127.0.0.1:${port}/api/activities`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ processType: 'Cleaning / sanitation' }) })
     assert.equal(missingRequestId.status, 400)
 
@@ -273,13 +376,14 @@ async function main() {
     const harvestHistory = await fetch(`http://127.0.0.1:${port}/api/activities?process=Harvest`).then((response) => response.json()) as Array<{ processType: string | null; type: string }>
     assert.equal(harvestHistory.length, 100)
     assert.ok(harvestHistory.some(({ processType, type }) => processType === null && type === 'Harvest'))
-    console.log('API smoke test passed: validation, idempotency, traceability, and cultivation reporting')
+    console.log('API smoke test passed: Home Assistant discovery and capture, validation, idempotency, traceability, and cultivation reporting')
   } finally {
     await new Promise<void>((resolve) => {
       if (server.exitCode !== null) return resolve()
       server.once('exit', () => resolve())
       server.kill()
     })
+    await new Promise<void>((resolve) => homeAssistant.server.close(() => resolve()))
     if (existsSync(databasePath)) rmSync(databasePath)
   }
 }
