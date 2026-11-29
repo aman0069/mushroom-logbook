@@ -6,6 +6,7 @@ import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, C
 import F43Console from './F43Console'
 import SensorSettings, { type SensorInput } from './SensorSettings'
 import { apiUrl, readJson } from './api'
+import { f43JarRecipe, f43RecipeDefaults, f43RecipeReference } from './f43Recipes'
 
 type Batch = {
   id: string
@@ -208,10 +209,7 @@ type AppSettings = {
 const defaultSettings: AppSettings = {
   operatorName: '',
   defaultJarCount: 75,
-  riceRecipe: '',
-  riceAmountPerJarG: '',
-  nutritionRecipe: '',
-  nutritionVolumePerJarMl: '',
+  ...f43RecipeDefaults,
   createJarLabels: true,
   sensors: [],
 }
@@ -223,8 +221,8 @@ function loadSettings(): AppSettings {
       ...defaultSettings,
       ...saved,
       defaultJarCount: Number.isInteger(saved.defaultJarCount) ? Math.min(75, Math.max(1, saved.defaultJarCount!)) : defaultSettings.defaultJarCount,
-      riceRecipe: typeof saved.riceRecipe === 'string' ? saved.riceRecipe : typeof (saved as Record<string, unknown>).ricePreparation === 'string' ? String((saved as Record<string, unknown>).ricePreparation) : '',
-      nutritionRecipe: typeof saved.nutritionRecipe === 'string' ? saved.nutritionRecipe : typeof (saved as Record<string, unknown>).nutritionPreparation === 'string' ? String((saved as Record<string, unknown>).nutritionPreparation) : '',
+      riceRecipe: typeof saved.riceRecipe === 'string' ? saved.riceRecipe : typeof (saved as Record<string, unknown>).ricePreparation === 'string' ? String((saved as Record<string, unknown>).ricePreparation) : defaultSettings.riceRecipe,
+      nutritionRecipe: typeof saved.nutritionRecipe === 'string' ? saved.nutritionRecipe : typeof (saved as Record<string, unknown>).nutritionPreparation === 'string' ? String((saved as Record<string, unknown>).nutritionPreparation) : defaultSettings.nutritionRecipe,
       sensors: Array.isArray(saved.sensors) ? saved.sensors.filter((sensor): sensor is SensorInput => Boolean(sensor && typeof sensor.roomLocation === 'string' && typeof sensor.entityId === 'string' && ['temperature', 'humidity', 'co2', 'lux'].includes(sensor.metric))) : [],
     }
   } catch {
@@ -654,9 +652,19 @@ function App() {
             <label className="field sm:col-span-2">Operator name<input autoComplete="name" value={settings.operatorName} onChange={(event) => setSettings((current) => ({ ...current, operatorName: event.target.value }))} placeholder="Set your name once" /></label>
             <label className="field">Default autoclave load<input type="number" min="1" max="75" value={settings.defaultJarCount} onChange={(event) => setSettings((current) => ({ ...current, defaultJarCount: Math.min(75, Math.max(1, Number(event.target.value) || 1)) }))} /></label>
             <label className="field">Create jar labels<input type="checkbox" checked={settings.createJarLabels} onChange={(event) => setSettings((current) => ({ ...current, createJarLabels: event.target.checked }))} className="h-5 w-5 accent-cyan-400" /></label>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 sm:col-span-2">
+              <h2 className="font-semibold text-slate-900">Recipe defaults</h2>
+              <button
+                type="button"
+                onClick={() => setSettings((current) => ({ ...current, ...f43RecipeDefaults }))}
+                className="min-h-10 rounded-lg border border-emerald-700 px-3 text-sm font-medium text-emerald-800"
+              >
+                Use {f43RecipeReference} recipe
+              </button>
+            </div>
             <label className="field sm:col-span-2">Rice recipe<input value={settings.riceRecipe} onChange={(event) => setSettings((current) => ({ ...current, riceRecipe: event.target.value }))} placeholder="Set recipe in Config" /></label>
             <label className="field sm:col-span-2">Dry rice per jar (g)<input type="number" min="0" step="any" value={settings.riceAmountPerJarG} onChange={(event) => setSettings((current) => ({ ...current, riceAmountPerJarG: event.target.value }))} placeholder="Set amount in Config" /></label>
-            <label className="field sm:col-span-2">Nutrition recipe<input value={settings.nutritionRecipe} onChange={(event) => setSettings((current) => ({ ...current, nutritionRecipe: event.target.value }))} placeholder="Set recipe in Config" /></label>
+            <label className="field sm:col-span-2">Nutrition recipe<textarea rows={3} value={settings.nutritionRecipe} onChange={(event) => setSettings((current) => ({ ...current, nutritionRecipe: event.target.value }))} placeholder="Set recipe in Config" /></label>
             <label className="field sm:col-span-2">Nutrition per jar (ml)<input type="number" min="0" step="any" value={settings.nutritionVolumePerJarMl} onChange={(event) => setSettings((current) => ({ ...current, nutritionVolumePerJarMl: event.target.value }))} placeholder="Set amount in Config" /></label>
           </div>
           <SensorSettings sensors={settings.sensors} setSensors={(update) => setSettings((current) => ({
@@ -725,7 +733,7 @@ function App() {
 
           <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
             <section aria-labelledby="planner-heading" className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
-              <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-400">Planning only</p><h3 id="planner-heading" className="mt-1 text-lg font-semibold text-slate-100">Batch calculator</h3><p className="mt-1 text-xs text-slate-400">F43 reference ratios · not saved as batch data</p></div><Gauge className="mt-1 h-5 w-5 text-amber-400" /></div>
+              <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-400">Planning only</p><h3 id="planner-heading" className="mt-1 text-lg font-semibold text-slate-100">Batch calculator</h3><p className="mt-1 text-xs text-slate-400">{f43RecipeReference} · reference ratios</p></div><Gauge className="mt-1 h-5 w-5 text-amber-400" /></div>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <label className="field">Target jars<input type="number" min="1" max="75" step="1" inputMode="numeric" value={plannerTarget} onChange={(event) => setPlannerTarget(event.target.value)} /></label>
                 <label className="field">Overage (%)<input type="number" min="0" max="100" step="1" inputMode="numeric" value={plannerOverage} onChange={(event) => setPlannerOverage(event.target.value)} /></label>
@@ -734,12 +742,12 @@ function App() {
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-slate-300">Planned total</span><strong className="text-xl text-amber-300">{plannerInputsValid ? `${plannedJars} jars` : '—'}</strong></div>
                 <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-800 pt-3 text-center">
-                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">Rice</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * 20} g` : '—'}</p><p className="text-[10px] text-slate-500">20 g / jar</p></div>
-                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">LSFM</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * 30} ml` : '—'}</p><p className="text-[10px] text-slate-500">30 ml / jar</p></div>
-                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">Spawn</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * 10} ml` : '—'}</p><p className="text-[10px] text-slate-500">10 ml / jar</p></div>
+                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">Rice</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * f43JarRecipe.riceG} g` : '—'}</p><p className="text-[10px] text-slate-500">{f43JarRecipe.riceG} g / jar</p></div>
+                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">LSFM</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * f43JarRecipe.lsfmMl} ml` : '—'}</p><p className="text-[10px] text-slate-500">{f43JarRecipe.lsfmMl} mL / jar</p></div>
+                  <div><p className="text-[10px] uppercase tracking-wide text-slate-500">Spawn</p><p className="mt-1 font-semibold text-slate-100">{plannerInputsValid ? `${plannedJars * f43JarRecipe.spawnMl} ml` : '—'}</p><p className="text-[10px] text-slate-500">{f43JarRecipe.spawnMl} mL / jar</p></div>
                 </div>
               </div>
-              <p className="mt-3 text-xs leading-relaxed text-slate-400">Only the jar count transfers to the existing Autoclave workflow. These reference quantities are not persisted; configured recipe inputs remain unchanged.</p>
+              <p className="mt-3 text-xs leading-relaxed text-slate-400">Open Autoclave to use the planned jar count with your recipe defaults from Config.</p>
               {plannerInputsValid && !plannerWithinLoadLimit && <p role="status" className="mt-2 text-xs text-amber-300">This plan exceeds the existing 75-jar per-load limit.</p>}
               <button type="button" disabled={!plannerWithinLoadLimit} onClick={() => openActivity('Autoclave run', plannedJars)} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"><ClipboardList className="h-4 w-4" /> Open Autoclave with {plannerInputsValid ? plannedJars : '—'} jars</button>
             </section>
@@ -867,6 +875,7 @@ function App() {
                     min={(input === 'integer' || input === 'decimal') && key !== 'observedTemperatureC' ? 0 : undefined}
                     step={input === 'decimal' ? 'any' : undefined}
                     value={details[key] || ''}
+                    placeholder={key === 'volumePerJar' ? `${f43JarRecipe.spawnMl} mL in ${f43RecipeReference}` : undefined}
                     onChange={(event) => setDetail(key, event.target.value)}
                   />
                 </label>

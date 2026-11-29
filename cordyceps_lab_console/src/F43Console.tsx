@@ -22,6 +22,7 @@ import {
   ScanLine,
 } from 'lucide-react';
 import { apiUrl, readJson } from './api';
+import { f43JarRecipe, f43Lsfm, f43RecipeReference, f43SeedCulture, formatMediaRecipe, ingredientGrams } from './f43Recipes';
 import './f43-console.css';
 
 function usePersistentState<T>(key: string, initialValue: T) {
@@ -155,7 +156,6 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
   // SOP-CM-F43-V3 Calculator States
   const [customSeedVolMl, setCustomSeedVolMl] = usePersistentState<number>('seed-volume-ml', 1800);
   const [targetJarCount, setTargetJarCount] = usePersistentState<number>('target-jar-count', 144);
-  const [fixLsfmTransposition, setFixLsfmTransposition] = usePersistentState<boolean>('fix-lsfm-transposition', true);
   const [lsfmOveragePct, setLsfmOveragePct] = usePersistentState<number>('lsfm-overage-pct', 10);
 
   // SOP-CML-PD-01 Agar States
@@ -231,7 +231,7 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
   const hasJarCounts = cycles.some((cycle) => cycle.jars !== null);
   const totalSterilizedToday = cycles.reduce((total, cycle) => total + (cycle.jars ?? 0), 0);
   const darkRoomInstalled = Math.max(0, totalSterilizedToday - culledJars);
-  const totalDryRiceSubstrateG = darkRoomInstalled * 20;
+  const totalDryRiceSubstrateG = darkRoomInstalled * f43JarRecipe.riceG;
   const biologicalEfficiencyPct =
     totalDryRiceSubstrateG > 0 && wetHarvestG !== null ? ((wetHarvestG / totalDryRiceSubstrateG) * 100).toFixed(1) : null;
   const dryYieldPerJar = darkRoomInstalled > 0 && dryYieldG !== null ? (dryYieldG / darkRoomInstalled).toFixed(2) : null;
@@ -243,7 +243,7 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
     ? Array.from({ length: qrCount }, (_, index) => `${inocBatchId.trim()}-J${String(index + qrStartJar).padStart(3, '0')}`)
     : [];
   const labelsReadyToPrint = labelTokens.length > 0 && labelTokens.every((token) => Boolean(qrOpaqueIds[token]));
-  const lsfmTotalMl = Math.round(targetJarCount * 30 * (1 + lsfmOveragePct / 100));
+  const lsfmTotalMl = Math.round(targetJarCount * f43JarRecipe.lsfmMl * (1 + lsfmOveragePct / 100));
   const lsfmTotalLiters = lsfmTotalMl / 1000;
 
   useEffect(() => {
@@ -493,16 +493,18 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
 
         <section className="packet-section">
           <h2>01 · Media scaling</h2>
-          <p>400 mL jar plan · {targetJarCount} jars · {lsfmOveragePct}% LSFM overage</p>
+          <p>{f43RecipeReference} · {f43JarRecipe.jarMl} mL jar plan · {targetJarCount} jars · {lsfmOveragePct}% LSFM overage</p>
           <table>
             <thead><tr><th>Material</th><th>Calculated requirement</th><th>Basis</th></tr></thead>
             <tbody>
-              <tr><td>Parboiled dry rice</td><td>{targetJarCount * 20} g</td><td>20 g / jar</td></tr>
-              <tr><td>LSFM broth</td><td>{lsfmTotalMl} mL</td><td>30 mL / jar + overage</td></tr>
-              <tr><td>Filtered F43 spawn</td><td>{targetJarCount * 10} mL</td><td>10 mL / jar</td></tr>
-              <tr><td>Seed culture batch</td><td>{customSeedVolMl} mL</td><td>Supports {Math.floor(customSeedVolMl / 10)} jars at 10 mL / jar</td></tr>
+              <tr><td>{f43JarRecipe.riceName}</td><td>{targetJarCount * f43JarRecipe.riceG} g</td><td>{f43JarRecipe.riceG} g / jar</td></tr>
+              <tr><td>LSFM broth</td><td>{lsfmTotalMl} mL</td><td>{f43JarRecipe.lsfmMl} mL / jar + overage</td></tr>
+              <tr><td>Filtered F43 spawn</td><td>{targetJarCount * f43JarRecipe.spawnMl} mL</td><td>{f43JarRecipe.spawnMl} mL / jar</td></tr>
+              <tr><td>Seed culture batch</td><td>{customSeedVolMl} mL</td><td>Supports {Math.floor(customSeedVolMl / f43JarRecipe.spawnMl)} jars at {f43JarRecipe.spawnMl} mL / jar</td></tr>
             </tbody>
           </table>
+          <p><strong>Seed culture ({customSeedVolMl} mL)</strong> · {formatMediaRecipe(f43SeedCulture, customSeedVolMl)}</p>
+          <p><strong>LSFM ({lsfmTotalMl} mL)</strong> · {formatMediaRecipe(f43Lsfm, lsfmTotalMl)}</p>
           <p className="packet-note">Critical F43 control: use spore-dominant liquid spawn; verify sterile 200–1000 µm SS304 filtration before inoculation.</p>
         </section>
 
@@ -647,15 +649,15 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="space-y-4">
                 <h2 className="text-sm font-bold uppercase tracking-wider text-amber-400">
-                  400 mL Glass Jar Ratio &amp; Batch Broth Calculator
+                  {f43JarRecipe.jarMl} mL Glass Jar Ratio &amp; Batch Broth Calculator
                 </h2>
                 <p className="text-xs text-slate-300">
-                  Standardized bottle parameters: <strong>20.00 g Parboiled Dry Rice</strong> +{' '}
-                  <strong>30.00 mL LSFM Broth</strong> (1.50 mL/g dry rice) +{' '}
-                  <strong>10.00 mL Filtered Spore-Dominant Spawn</strong> per 400 mL jar.
+                  <strong>{f43JarRecipe.riceG.toFixed(2)} g {f43JarRecipe.riceName}</strong> +{' '}
+                  <strong>{f43JarRecipe.lsfmMl.toFixed(2)} mL LSFM broth</strong> ({(f43JarRecipe.lsfmMl / f43JarRecipe.riceG).toFixed(2)} mL/g dry rice) +{' '}
+                  <strong>{f43JarRecipe.spawnMl.toFixed(2)} mL filtered spore-dominant spawn</strong> per {f43JarRecipe.jarMl} mL jar.
                 </p>
                 <div className="flex items-center gap-3">
-                  <label htmlFor="target-jar-count" className="text-xs font-semibold text-slate-300">Target 400 mL Jar Count:</label>
+                  <label htmlFor="target-jar-count" className="text-xs font-semibold text-slate-300">Target {f43JarRecipe.jarMl} mL Jar Count:</label>
                   <input
                     id="target-jar-count"
                     type="number"
@@ -682,10 +684,10 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                   <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
                     <div className="text-slate-400">Parboiled Dry Rice</div>
                     <div className="text-base font-bold text-white mt-1">
-                      {(targetJarCount * 20).toFixed(0)} g
+                      {(targetJarCount * f43JarRecipe.riceG).toFixed(0)} g
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      ({((targetJarCount * 20) / 1000).toFixed(2)} kg total)
+                      ({((targetJarCount * f43JarRecipe.riceG) / 1000).toFixed(2)} kg total)
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
@@ -700,9 +702,9 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                   <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
                     <div className="text-slate-400">Filtered F43 Spawn</div>
                     <div className="text-base font-bold text-emerald-400 mt-1">
-                      {(targetJarCount * 10).toFixed(0)} mL
+                      {(targetJarCount * f43JarRecipe.spawnMl).toFixed(0)} mL
                     </div>
-                    <div className="text-[11px] text-slate-400">10.00 mL / jar</div>
+                    <div className="text-[11px] text-slate-400">{f43JarRecipe.spawnMl.toFixed(2)} mL / jar</div>
                   </div>
                 </div>
               </div>
@@ -722,22 +724,14 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                     className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-sm font-mono w-32 text-white"
                   />
                   <span className="text-xs text-slate-400">
-                    Inoculates ~{Math.floor(customSeedVolMl / 10)} jars @ 10 mL/jar
+                    Inoculates ~{Math.floor(customSeedVolMl / f43JarRecipe.spawnMl)} jars at {f43JarRecipe.spawnMl} mL/jar
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-2 text-xs font-mono">
-                  {[
-                    { name: 'Glucose', g: (customSeedVolMl * 0.015).toFixed(2) },
-                    { name: 'Peptone', g: (customSeedVolMl * 0.005).toFixed(2) },
-                    { name: 'Yeast Ext.', g: (customSeedVolMl * 0.0025).toFixed(2) },
-                    { name: 'KH2PO4', g: (customSeedVolMl * 0.003).toFixed(2) },
-                    { name: 'K2HPO4', g: (customSeedVolMl * 0.001).toFixed(2) },
-                    { name: 'MgSO4.7H2O', g: (customSeedVolMl * 0.0005).toFixed(2) },
-                    { name: 'NaCl', g: (customSeedVolMl * 0.0005).toFixed(2) },
-                  ].map((item) => (
-                    <div key={item.name} className="p-2.5 rounded bg-slate-950 border border-slate-800">
-                      <div className="text-slate-400 text-[11px]">{item.name}</div>
-                      <div className="text-sm font-bold text-white mt-0.5">{item.g} g</div>
+                  {f43SeedCulture.map((ingredient) => (
+                    <div key={ingredient.name} className="p-2.5 rounded bg-slate-950 border border-slate-800">
+                      <div className="text-slate-400 text-[11px]">{ingredient.name}</div>
+                      <div className="text-sm font-bold text-white mt-0.5">{ingredientGrams(ingredient, customSeedVolMl)} g</div>
                     </div>
                   ))}
                 </div>
@@ -748,25 +742,15 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
               <div className="flex flex-wrap items-end justify-between gap-2 mb-4">
                 <div>
                   <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200">LSFM ingredient scale</h3>
-                  <p className="text-xs text-slate-400 mt-1">Calculated for {lsfmTotalLiters.toFixed(2)} L · concentrations from the F43 reference recipe.</p>
+                  <p className="text-xs text-slate-400 mt-1">Liquid Supplement for Fruiting Media · {f43RecipeReference} peptone formulation.</p>
                 </div>
                 <span className="text-xs font-mono text-amber-300">{lsfmTotalMl} mL total</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                {[
-                  { name: 'D-Glucose', gramsPerL: 10 },
-                  { name: 'Sucrose', gramsPerL: 14 },
-                  { name: 'Peptone', gramsPerL: 10 },
-                  { name: 'Yeast extract', gramsPerL: 10 },
-                  { name: 'Malt extract', gramsPerL: 10 },
-                  { name: 'MgSO₄·7H₂O', gramsPerL: 0.5 },
-                  { name: 'KH₂PO₄', gramsPerL: 3 },
-                  { name: 'K₂HPO₄', gramsPerL: 1 },
-                  { name: 'Ca(NO₃)₂', gramsPerL: 1 },
-                ].map((ingredient) => (
+                {f43Lsfm.map((ingredient) => (
                   <div key={ingredient.name} className="p-3 rounded-lg bg-slate-950 border border-slate-800">
                     <div className="text-[11px] text-slate-400">{ingredient.name}</div>
-                    <div className="text-sm font-bold font-mono text-white mt-1">{(ingredient.gramsPerL * lsfmTotalLiters).toFixed(2)} g</div>
+                    <div className="text-sm font-bold font-mono text-white mt-1">{ingredientGrams(ingredient, lsfmTotalMl)} g</div>
                   </div>
                 ))}
               </div>
@@ -777,18 +761,12 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
               <summary className="cursor-pointer text-sm font-semibold text-slate-200">
                 Seed culture reference table (900–4800 mL)
               </summary>
-              <p className="mt-2 text-xs text-slate-400">Reference conditions: 180–220 RPM at 20–22 °C for 4–7 days.</p>
+              <p className="mt-2 text-xs text-slate-400">{f43RecipeReference} · RO or distilled water · 180–220 RPM at 20–22 °C for 4–7 days.</p>
               <table className="mt-3 w-full text-xs text-left border-collapse font-mono">
                 <thead>
                   <tr className="border-b border-slate-700 text-slate-300 bg-slate-950">
                     <th className="p-2">Batch Vol. (mL)</th>
-                    <th className="p-2">Glucose (g)</th>
-                    <th className="p-2">Peptone (g)</th>
-                    <th className="p-2">Yeast Ext. (g)</th>
-                    <th className="p-2">KH2PO4 (g)</th>
-                    <th className="p-2">K2HPO4 (g)</th>
-                    <th className="p-2">MgSO4.7H2O (g)</th>
-                    <th className="p-2">NaCl (g)</th>
+                    {f43SeedCulture.map((ingredient) => <th key={ingredient.name} className="p-2">{ingredient.name} (g)</th>)}
                   </tr>
                 </thead>
                 <tbody>
@@ -800,13 +778,9 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                       }`}
                     >
                       <td className="p-2">{vol} mL</td>
-                      <td className="p-2">{(vol * 0.015).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.005).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.0025).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.003).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.001).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.0005).toFixed(2)}</td>
-                      <td className="p-2">{(vol * 0.0005).toFixed(2)}</td>
+                      {f43SeedCulture.map((ingredient) => (
+                        <td key={ingredient.name} className="p-2">{ingredientGrams(ingredient, vol)}</td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>
@@ -816,20 +790,7 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
             {/* Section 2: LSFM Table */}
             <details className="bg-slate-900 border border-slate-800 rounded-xl p-5 overflow-x-auto">
               <summary className="cursor-pointer text-sm font-semibold text-slate-200">LSFM reference table (1–5 L)</summary>
-              <div className="flex flex-wrap items-center justify-between gap-2 mt-3 mb-3">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200">
-                  Peptone formulation
-                </h3>
-                <button
-                  onClick={() => setFixLsfmTransposition(!fixLsfmTransposition)}
-                  className="text-xs px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                >
-                  {fixLsfmTransposition
-                    ? 'Compare original printed values'
-                    : 'Show corrected values'}
-                </button>
-              </div>
-              {!fixLsfmTransposition && <p className="mb-3 text-xs text-amber-200">Original printed values are shown for comparison and contain transposed quantities.</p>}
+              <p className="my-3 text-xs text-slate-400">{f43RecipeReference} · Peptone formulation</p>
               <table className="w-full text-xs text-left border-collapse font-mono">
                 <thead>
                   <tr className="border-b border-slate-700 text-slate-300 bg-slate-950">
@@ -841,41 +802,13 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                   </tr>
                 </thead>
                 <tbody>
-                  {[
-                    { name: 'D-Glucose', pct: '1.00%', l1: '10.00 g', l25: '25.00 g', l5: '50.00 g' },
-                    { name: 'Sucrose', pct: '1.40%', l1: '14.00 g', l25: '35.00 g', l5: '70.00 g' },
-                    { name: 'Peptone', pct: '1.00%', l1: '10.00 g', l25: '25.00 g', l5: '50.00 g' },
-                    { name: 'Yeast Extract', pct: '1.00%', l1: '10.00 g', l25: '25.00 g', l5: '50.00 g' },
-                    {
-                      name: 'Malt Extract',
-                      pct: '1.00%',
-                      l1: fixLsfmTransposition ? '10.00 g' : '25.00 g',
-                      l25: fixLsfmTransposition ? '25.00 g' : '10.00 g',
-                      l5: '50.00 g',
-                    },
-                    {
-                      name: 'MgSO4.7H2O',
-                      pct: '0.05%',
-                      l1: fixLsfmTransposition ? '0.50 g' : '1.25 g',
-                      l25: fixLsfmTransposition ? '1.25 g' : '0.50 g',
-                      l5: '2.50 g',
-                    },
-                    {
-                      name: 'KH2PO4',
-                      pct: '0.30%',
-                      l1: fixLsfmTransposition ? '3.00 g' : '7.50 g',
-                      l25: fixLsfmTransposition ? '7.50 g' : '3.00 g',
-                      l5: '15.00 g',
-                    },
-                    { name: 'K2HPO4', pct: '0.10%', l1: '1.00 g', l25: '2.50 g', l5: '5.00 g' },
-                    { name: 'Ca(NO3)2', pct: '0.10%', l1: '1.00 g', l25: '2.50 g', l5: '5.00 g' },
-                  ].map((row) => (
-                    <tr key={row.name} className="border-b border-slate-800/70">
-                      <td className="p-2 font-sans font-semibold text-white">{row.name}</td>
-                      <td className="p-2 text-amber-400">{row.pct}</td>
-                      <td className="p-2">{row.l1}</td>
-                      <td className="p-2">{row.l25}</td>
-                      <td className="p-2">{row.l5}</td>
+                  {f43Lsfm.map((ingredient) => (
+                    <tr key={ingredient.name} className="border-b border-slate-800/70">
+                      <td className="p-2 font-sans font-semibold text-white">{ingredient.name}</td>
+                      <td className="p-2 text-amber-400">{(ingredient.gramsPerLiter / 10).toFixed(2)}%</td>
+                      {[1000, 2500, 5000].map((volumeMl) => (
+                        <td key={volumeMl} className="p-2">{ingredientGrams(ingredient, volumeMl)} g</td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>

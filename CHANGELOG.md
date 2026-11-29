@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.1] - 2026-11-29
+
+### Changed
+- Use SOP-CM-F43-V3 ingredient quantities in F43 calculators, reference tables, and printable worksheets.
+- Add a Config preset for the F43 recipe while preserving existing custom defaults.
+
+### Fixed
+- Remove the legacy LSFM view that swapped three quantities between the 1 L and 2.5 L columns.
+
 ## [1.6.0] - 2026-11-29
 
 ### Added
