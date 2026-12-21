@@ -1,3 +1,4 @@
+import { WorksheetTimes } from './CycleTimes';
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -1126,12 +1127,8 @@ export default function F43Console({ onReturnToLogbook, operatorName, defaultJar
                         )}
                       </td>
                       <td className="p-2.5">
-                        <input
-                          aria-label={`Cycle ${c.cycle} start and end time`}
-                          value={c.startEnd}
-                          onChange={(e) => setCycles((current) => current.map((cycle, index) => index === i ? { ...cycle, startEnd: e.target.value } : cycle))}
-                          className="w-32 px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono text-white"
-                        />
+                        <WorksheetTimes cycle={c.cycle} value={c.startEnd}
+                          save={startEnd => setCycles(current => current.map((row, index) => index === i ? { ...row, startEnd } : row))} />
                       </td>
                       <td className="p-2.5">
                         <input

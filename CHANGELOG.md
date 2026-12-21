@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.6] - 2026-12-21
+
+### Changed
+- Suggest an editable end time one hour after the start in new runs, history edits and F43 cycles. Flag overnight runs and keep the activity time aligned with the start for new runs.
+
 ## [1.6.5] - 2026-12-21
 
 ### Added

@@ -1,3 +1,4 @@
+import { CycleTimes, SavedCycleTimes, cycleTimes } from './CycleTimes'
 import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -223,8 +224,8 @@ const autoclaveDefaults = {
   cycleOutcome: 'good',
 }
 
-function initialDetails(process: string | null): Record<string, string> {
-  return process === 'Autoclave run' ? { ...autoclaveDefaults } : {}
+function initialDetails(process: string | null, dateTime: string): Record<string, string> {
+  return process === 'Autoclave run' ? { ...autoclaveDefaults, ...cycleTimes(dateTime.slice(11, 16)) } : {}
 }
 
 function loadSettings(): AppSettings {
@@ -297,7 +298,9 @@ function LogActions({ activity, onSaved }: { activity: Activity; onSaved: () => 
     {mode === 'edit' ? <div className="grid gap-3 sm:grid-cols-2">
       <label className="field">Operator<input name="operator" maxLength={120} defaultValue={activity.operator ?? ''} /></label>
       {run && <label className="field">Jars in this load<input name="jarCount" type="number" min="1" max="75" required defaultValue={activity.jarCount ?? ''} /></label>}
-      {fields.map(([key, label, kind]) => <label key={key} className="field">{label}
+      {fields.map(([key, label, kind]) => key === 'endTime' ? null : key === 'startTime' ?
+        <SavedCycleTimes key={key} startTime={String(values.startTime ?? '')} endTime={String(values.endTime ?? '')} /> :
+        <label key={key} className="field">{label}
         <input name={'detail-' + key} defaultValue={String(values[key] ?? '')}
           type={kind === 'time' ? 'time' : kind ? 'number' : 'text'} step={kind === 'decimal' ? 'any' : undefined} />
       </label>)}
@@ -337,7 +340,7 @@ function App() {
   const [showConfig, setShowConfig] = useState(false)
   const [notes, setNotes] = useState('')
   const [jarCount, setJarCount] = useState(() => selectedProcess === 'Autoclave run' ? String(settings.defaultJarCount) : '')
-  const [details, setDetails] = useState(() => initialDetails(selectedProcess))
+  const [details, setDetails] = useState(() => initialDetails(selectedProcess, activityDateTime))
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
   const [labelBatch, setLabelBatch] = useState<Batch | null>(null)
@@ -473,14 +476,15 @@ function App() {
     const matchingTab = activityTabs.find((tab) => tab.process === process)
     if (matchingTab) setActiveTab(matchingTab.id)
     setSelectedProcess(process)
-    setActivityDateTime(localNow())
+    const now = localNow()
+    setActivityDateTime(now)
     setActivityOperator(null)
     setNotes('')
     setEntryBatchId(preferredBatchId ?? '')
     setScannedJar(null)
     setInoculationFlaskId('')
     setJarCount(process === 'Autoclave run' ? String(plannedJarCount ?? settings.defaultJarCount) : '')
-    setDetails(initialDetails(process))
+    setDetails(initialDetails(process, now))
     setClientRequestId(requestId())
     setFeedback(null)
   }
@@ -949,7 +953,7 @@ function App() {
               {isExpanded && <div id={`activity-details-${activity.id}`} className="mx-3 mb-3 space-y-3 rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
                 <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2"><div><dt className="text-xs uppercase text-slate-500">Operator</dt><dd>{activity.operator || 'Not recorded'}</dd></div></dl>
                 {activity.notes && <div><h3 className="text-xs uppercase text-slate-500">Notes</h3><p className="mt-1 whitespace-pre-wrap">{activity.notes}</p></div>}
-                {details.length > 0 && <div><h3 className="text-xs uppercase text-slate-500">Entry details</h3><dl className="mt-1 grid gap-x-4 gap-y-2 sm:grid-cols-2">{details.map(([key, value]) => <div key={key}><dt className="text-slate-500">{entryFields[activity.processType || activity.type]?.find(([field]) => field === key)?.[1] ?? key.replace(/([A-Z])/g, ' $1')}</dt><dd className="break-words">{displayDetailValue(value)}</dd></div>)}</dl></div>}
+                {details.length > 0 && <div><h3 className="text-xs uppercase text-slate-500">Entry details</h3><dl className="mt-1 grid gap-x-4 gap-y-2 sm:grid-cols-2">{details.map(([key, value]) => <div key={key}><dt className="text-slate-500">{entryFields[activity.processType || activity.type]?.find(([field]) => field === key)?.[1] ?? key.replace(/([A-Z])/g, ' $1')}</dt><dd className="break-words">{displayDetailValue(value)}{key === 'endTime' && String(value) < String(details.find(([name]) => name === 'startTime')?.[1] ?? '') ? ' (next day)' : ''}</dd></div>)}</dl></div>}
                 {activity.sensorSnapshots?.length ? <div><h3 className="text-xs uppercase text-slate-500">Environment at entry</h3><div className="mt-1 space-y-1">{activity.sensorSnapshots.map((snapshot) => <p key={`${activity.id}-${snapshot.roomLocation}`}>{snapshot.roomLocation}: {snapshotSummary(snapshot)}</p>)}</div></div> : <p className="text-xs text-slate-500">No sensor snapshot attached.</p>}
                 <LogActions activity={activity} onSaved={async () => {
                   setExpandedActivityId(null)
@@ -973,7 +977,14 @@ function App() {
               <button type="button" onClick={() => setSelectedProcess(null)} disabled={saving} aria-label="Close activity" className="rounded-lg p-3 text-slate-400"><X /></button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="field">Activity date and time<input type="datetime-local" required value={activityDateTime} onChange={(event) => setActivityDateTime(event.target.value)} /></label>
+              <label className="field">Activity date and time<input type="datetime-local" required value={activityDateTime} onChange={(event) => {
+                const value = event.target.value
+                setActivityDateTime(value)
+                const start = value.slice(11, 16)
+                if (selectedProcess === 'Autoclave run' && start && start !== details.startTime) {
+                  setDetails(current => ({ ...current, ...cycleTimes(start) }))
+                }
+              }} /></label>
               <label className="field">Operator<input required maxLength={120} value={activityOperator ?? defaultOperator} onChange={(event) => setActivityOperator(event.target.value)} /></label>
               {selectedProcess === 'Autoclave run' ? (
                 <label className="field">Jars in this load<input type="number" required min="1" max="75" step="1" value={jarCount} onChange={(event) => setJarCount(event.target.value)} /></label>
@@ -998,7 +1009,11 @@ function App() {
                   {cultureFlasks.map((flask) => <option key={flask.id} value={flask.id}>{flask.flaskCode} · {flask.status}</option>)}
                 </select>
               </div>}
-              {entryFields[selectedProcess]?.map(([key, label, input]) => (
+              {entryFields[selectedProcess]?.map(([key, label, input]) => key === 'endTime' ? null : key === 'startTime' ?
+                <CycleTimes key={key} startTime={details.startTime || ''} endTime={details.endTime || ''} onChange={times => {
+                  setDetails(current => ({ ...current, ...times }))
+                  if (times.startTime && activityDateTime) setActivityDateTime(activityDateTime.slice(0, 11) + times.startTime)
+                }} /> : (
                 <label className="field" key={key}>{label}
                   <input
                     type={input === 'time' ? 'time' : input ? 'number' : 'text'}

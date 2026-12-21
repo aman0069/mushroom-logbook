@@ -1,6 +1,6 @@
 FROM ghcr.io/home-assistant/base:latest
 
-LABEL io.hass.version="1.6.5" io.hass.type="app" io.hass.arch="amd64|aarch64"
+LABEL io.hass.version="1.6.6" io.hass.type="app" io.hass.arch="amd64|aarch64"
 
 RUN apk add --no-cache nodejs npm openssl
 
