@@ -150,7 +150,12 @@ const createOpaqueQrId = () => {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
-export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: () => void }) {
+export default function F43Console({ onReturnToLogbook, operatorName, defaultJarCount, defaultTempPsi }: {
+  onReturnToLogbook: () => void
+  operatorName: string
+  defaultJarCount: number
+  defaultTempPsi: string
+}) {
   const [activeTab, setActiveTab] = useState<F43SectionId>('DASHBOARD');
 
   // SOP-CM-F43-V3 Calculator States
@@ -220,7 +225,7 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
     stage: '',
     reason: '',
     rootCause: '',
-    operator: '',
+    operator: operatorName,
     jarsCulled: 1,
   });
   const [contaminationError, setContaminationError] = useState('');
@@ -1108,7 +1113,18 @@ export default function F43Console({ onReturnToLogbook }: { onReturnToLogbook: (
                 <tbody>
                   {cycles.map((c, i) => (
                     <tr key={c.cycle} className="border-b border-slate-800">
-                      <td className="p-2.5 font-bold text-amber-400">Cycle {c.cycle}</td>
+                      <td className="p-2.5 font-bold text-amber-400">
+                        Cycle {c.cycle}
+                        {(!c.tempPsi || c.jars === null) && (
+                          <button type="button" className="block text-xs underline" onClick={() =>
+                            setCycles((current) => current.map((row, index) => index === i ? {
+                              ...row,
+                              tempPsi: row.tempPsi || defaultTempPsi,
+                              jars: row.jars ?? defaultJarCount,
+                            } : row))
+                          }>Use defaults</button>
+                        )}
+                      </td>
                       <td className="p-2.5">
                         <input
                           aria-label={`Cycle ${c.cycle} start and end time`}

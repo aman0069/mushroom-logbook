@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.3] - 2026-12-21
+
+### Changed
+- Share the operator default across logbook, flask and F43 contamination forms.
+- Apply autoclave defaults to direct links and offer per-cycle defaults in F43 without changing times or indicator results.
+
 ## [1.6.2] - 2026-12-21
 
 ### Changed

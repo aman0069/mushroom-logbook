@@ -207,11 +207,23 @@ type AppSettings = {
 }
 
 const defaultSettings: AppSettings = {
-  operatorName: '',
+  operatorName: 'Ankit',
   defaultJarCount: 75,
   ...f43RecipeDefaults,
   createJarLabels: true,
   sensors: [],
+}
+
+const autoclaveDefaults = {
+  jarSize: '400ml',
+  cycle: '1',
+  pressure: '15 psi',
+  temperature: '121',
+  cycleOutcome: 'good',
+}
+
+function initialDetails(process: string | null): Record<string, string> {
+  return process === 'Autoclave run' ? { ...autoclaveDefaults } : {}
 }
 
 function loadSettings(): AppSettings {
@@ -220,6 +232,7 @@ function loadSettings(): AppSettings {
     return {
       ...defaultSettings,
       ...saved,
+      operatorName: typeof saved.operatorName === 'string' && saved.operatorName.trim() ? saved.operatorName : defaultSettings.operatorName,
       defaultJarCount: Number.isInteger(saved.defaultJarCount) ? Math.min(75, Math.max(1, saved.defaultJarCount!)) : defaultSettings.defaultJarCount,
       riceRecipe: typeof saved.riceRecipe === 'string' ? saved.riceRecipe : typeof (saved as Record<string, unknown>).ricePreparation === 'string' ? String((saved as Record<string, unknown>).ricePreparation) : defaultSettings.riceRecipe,
       nutritionRecipe: typeof saved.nutritionRecipe === 'string' ? saved.nutritionRecipe : typeof (saved as Record<string, unknown>).nutritionPreparation === 'string' ? String((saved as Record<string, unknown>).nutritionPreparation) : defaultSettings.nutritionRecipe,
@@ -245,14 +258,15 @@ function App() {
   const [activityDateTime, setActivityDateTime] = useState(localNow)
   const [activityOperator, setActivityOperator] = useState<string | null>(null)
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
+  const defaultOperator = settings.operatorName.trim() || defaultSettings.operatorName
   const [plannerTarget, setPlannerTarget] = useState(() => String(settings.defaultJarCount))
   const [plannerOverage, setPlannerOverage] = useState('0')
   const [dataStatus, setDataStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [dataError, setDataError] = useState('')
   const [showConfig, setShowConfig] = useState(false)
   const [notes, setNotes] = useState('')
-  const [jarCount, setJarCount] = useState('')
-  const [details, setDetails] = useState<Record<string, string>>({})
+  const [jarCount, setJarCount] = useState(() => selectedProcess === 'Autoclave run' ? String(settings.defaultJarCount) : '')
+  const [details, setDetails] = useState(() => initialDetails(selectedProcess))
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
   const [labelBatch, setLabelBatch] = useState<Batch | null>(null)
@@ -377,20 +391,13 @@ function App() {
     if (matchingTab) setActiveTab(matchingTab.id)
     setSelectedProcess(process)
     setActivityDateTime(localNow())
-    const isAutoclave = process === 'Autoclave run'
-    setActivityOperator(isAutoclave && !settings.operatorName.trim() ? 'Ankit' : null)
+    setActivityOperator(null)
     setNotes('')
     setEntryBatchId(preferredBatchId ?? '')
     setScannedJar(null)
     setInoculationFlaskId('')
-    setJarCount(isAutoclave ? String(plannedJarCount ?? settings.defaultJarCount) : '')
-    setDetails(isAutoclave ? {
-      jarSize: '400ml',
-      cycle: '1',
-      pressure: '15 psi',
-      temperature: '121',
-      cycleOutcome: 'good',
-    } : {})
+    setJarCount(process === 'Autoclave run' ? String(plannedJarCount ?? settings.defaultJarCount) : '')
+    setDetails(initialDetails(process))
     setClientRequestId(requestId())
     setFeedback(null)
   }
@@ -419,7 +426,7 @@ function App() {
   const saveActivity = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!selectedProcess) return
-    const operator = (activityOperator ?? settings.operatorName).trim()
+    const operator = (activityOperator ?? defaultOperator).trim()
     const occurredAt = new Date(activityDateTime)
     if (!operator || Number.isNaN(occurredAt.getTime())) {
       setFeedback({ kind: 'error', text: 'Enter the operator and a valid activity date and time.' })
@@ -480,7 +487,7 @@ function App() {
 
   const saveCultureFlaskActivity = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const operator = (flaskOperator ?? settings.operatorName).trim()
+    const operator = (flaskOperator ?? defaultOperator).trim()
     const occurredAt = new Date(flaskDateTime)
     if (!operator || Number.isNaN(occurredAt.getTime())) {
       setFeedback({ kind: 'error', text: 'Enter the operator and a valid activity date and time.' })
@@ -640,7 +647,11 @@ function App() {
   }
 
   if (appMode === 'f43') {
-    return <F43Console onReturnToLogbook={() => setAppMode('logbook')} />
+    return <F43Console
+      operatorName={defaultOperator}
+      defaultJarCount={settings.defaultJarCount}
+      defaultTempPsi={`${autoclaveDefaults.temperature} °C / ${autoclaveDefaults.pressure}`}
+      onReturnToLogbook={() => setAppMode('logbook')} />
   }
 
   if (showConfig) {
@@ -797,7 +808,7 @@ function App() {
                 }}><option value="">Select flask</option>{cultureFlasks.map((flask) => <option key={flask.id} value={flask.id}>{flask.flaskCode} · {flask.status}</option>)}</select></label>
                 <label className="field">Liquid culture action<select value={cultureFlaskAction} onChange={(event) => setCultureFlaskAction(event.target.value)}><option>Liquid culture preparation</option><option>Liquid culture inoculation</option><option>Liquid culture observation</option><option>Liquid culture contamination</option><option>Liquid culture use</option></select></label>
                 <label className="field">Activity date and time<input type="datetime-local" required value={flaskDateTime} onChange={(event) => setFlaskDateTime(event.target.value)} /></label>
-                <label className="field">Operator<input required maxLength={120} value={flaskOperator ?? settings.operatorName} onChange={(event) => setFlaskOperator(event.target.value)} /></label>
+                <label className="field">Operator<input required maxLength={120} value={flaskOperator ?? defaultOperator} onChange={(event) => setFlaskOperator(event.target.value)} /></label>
                 <label className="field">Strain<input value={cultureFlaskStrain} onChange={(event) => setCultureFlaskStrain(event.target.value)} /></label>
                 <label className="field">Source culture<input value={cultureFlaskSource} onChange={(event) => setCultureFlaskSource(event.target.value)} placeholder="Parent culture or batch" /></label>
                 <label className="field">Notes<textarea value={cultureFlaskNotes} onChange={(event) => setCultureFlaskNotes(event.target.value)} maxLength={5000} rows={2} /></label>
@@ -851,7 +862,7 @@ function App() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="field">Activity date and time<input type="datetime-local" required value={activityDateTime} onChange={(event) => setActivityDateTime(event.target.value)} /></label>
-              <label className="field">Operator<input required maxLength={120} value={activityOperator ?? settings.operatorName} onChange={(event) => setActivityOperator(event.target.value)} /></label>
+              <label className="field">Operator<input required maxLength={120} value={activityOperator ?? defaultOperator} onChange={(event) => setActivityOperator(event.target.value)} /></label>
               {selectedProcess === 'Autoclave run' ? (
                 <label className="field">Jars in this load<input type="number" required min="1" max="75" step="1" value={jarCount} onChange={(event) => setJarCount(event.target.value)} /></label>
               ) : (
