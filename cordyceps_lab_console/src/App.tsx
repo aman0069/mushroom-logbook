@@ -377,13 +377,20 @@ function App() {
     if (matchingTab) setActiveTab(matchingTab.id)
     setSelectedProcess(process)
     setActivityDateTime(localNow())
-    setActivityOperator(null)
+    const isAutoclave = process === 'Autoclave run'
+    setActivityOperator(isAutoclave && !settings.operatorName.trim() ? 'Ankit' : null)
     setNotes('')
     setEntryBatchId(preferredBatchId ?? '')
     setScannedJar(null)
     setInoculationFlaskId('')
-    setJarCount(process === 'Autoclave run' ? String(plannedJarCount ?? settings.defaultJarCount) : '')
-    setDetails({})
+    setJarCount(isAutoclave ? String(plannedJarCount ?? settings.defaultJarCount) : '')
+    setDetails(isAutoclave ? {
+      jarSize: '400ml',
+      cycle: '1',
+      pressure: '15 psi',
+      temperature: '121',
+      cycleOutcome: 'good',
+    } : {})
     setClientRequestId(requestId())
     setFeedback(null)
   }
