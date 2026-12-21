@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.4] - 2026-12-21
+
+### Fixed
+- Allow fourth and subsequent autoclave runs in the same daily batch with continuous cycle and jar numbering.
+
 ## [1.6.3] - 2026-12-21
 
 ### Changed

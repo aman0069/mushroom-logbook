@@ -160,7 +160,7 @@ type ActivityTab = {
 }
 
 const activityTabs: ActivityTab[] = [
-  { id: 'autoclave', label: 'Autoclave', process: 'Autoclave run', description: 'Up to three cycles can be logged for each daily batch.', Icon: FlaskConical, animation: { rotate: [0, 12, -12, 0], scale: [1, 1.05, 1] } },
+  { id: 'autoclave', label: 'Autoclave', process: 'Autoclave run', description: 'Each run is numbered automatically within its daily batch.', Icon: FlaskConical, animation: { rotate: [0, 12, -12, 0], scale: [1, 1.05, 1] } },
   { id: 'cooling', label: 'Cooling', process: 'Cooling observation', description: 'Record the batch after the autoclave load cools.', Icon: Snowflake, animation: { rotate: [0, 45, 90, 135, 180, 225, 270, 315, 360] } },
   { id: 'liquid-culture', label: 'Liquid culture', description: 'Record flask activity and review the inventory.', Icon: FlaskConical, animation: { y: [0, -5, 0], rotate: [0, 8, -8, 0] } },
   { id: 'inoculation', label: 'Inoculation', process: 'Inoculation', description: 'Record culture source and inoculation details.', Icon: Syringe, animation: { x: [0, 8, 0], y: [0, -3, 0] } },

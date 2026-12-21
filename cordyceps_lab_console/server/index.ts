@@ -378,7 +378,6 @@ app.post('/api/activities', async (req, res, next) => {
         const cycleCount = batch ? await tx.activityLog.count({
           where: { batchId: batch.id, ...activityProcesses(['Autoclave run']) },
         }) : 0
-        if (cycleCount >= 3) throw new RequestValidationError('A daily batch can contain at most three autoclave cycles.')
         autoclaveCycleNumber = cycleCount + 1
       }
 
