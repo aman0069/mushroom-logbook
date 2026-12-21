@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.2] - 2026-12-21
+
+### Changed
+- Prefill new autoclave runs with editable defaults while preserving date and time behavior, configured operators, and planned loads.
+
 ## [1.6.1] - 2026-11-29
 
 ### Changed
