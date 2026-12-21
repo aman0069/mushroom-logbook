@@ -35,6 +35,7 @@ model Jar {
   jarCode         String    @unique
   batchId         String
   sequenceNumber  Int
+  autoclaveRunId  String?
   qrToken         String    @unique
   status          String    @default("active")
   currentLocation String?

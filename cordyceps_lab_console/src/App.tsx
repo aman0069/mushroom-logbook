@@ -25,6 +25,7 @@ type Activity = {
   processType?: string
   type: string
   activityDateTime: string
+  jarCount?: number | null
   batch?: Batch
   jar?: { jarCode: string } | null
   operator?: string | null
@@ -243,6 +244,76 @@ function loadSettings(): AppSettings {
   }
 }
 
+function LogActions({ activity, onSaved }: { activity: Activity; onSaved: () => Promise<void> }) {
+  const [mode, setMode] = useState<'edit' | 'delete' | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const process = activity.processType || activity.type
+  const run = process === 'Autoclave run'
+  const values = Object.fromEntries(activityDetailEntries(activity))
+  const fields: EntryField[] = process.startsWith('Liquid culture ')
+    ? [['strain', 'Strain'], ['sourceCulture', 'Source culture']]
+    : [...(entryFields[process] ?? [])]
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string' && !fields.some(([name]) => key === name) && key !== 'autoclaveCycleNumber') {
+      fields.push([key, key.replace(/([A-Z])/g, ' $1')])
+    }
+  }
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (busy) return
+    const form = new FormData(event.currentTarget)
+    const details = Object.fromEntries(fields.flatMap(([key]) => {
+      const value = form.get('detail-' + key)
+      return value !== null && value !== String(values[key] ?? '') ? [[key, value]] : []
+    }))
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch(apiUrl('activities/' + encodeURIComponent(activity.id)), {
+        method: mode === 'edit' ? 'PATCH' : 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: mode === 'edit' ? JSON.stringify({
+          operator: form.get('operator'), notes: form.get('notes'), details,
+          jarCount: run && form.get('jarCount') ? Number(form.get('jarCount')) : undefined,
+        }) : undefined,
+      })
+      await readJson(response, 'Activity API')
+      await onSaved()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to update history.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (!mode) return <div className="flex gap-3">
+    <button type="button" className="rounded-lg border px-4 py-2 font-semibold" onClick={() => setMode('edit')}>Edit</button>
+    <button type="button" className="rounded-lg px-4 py-2 font-semibold text-red-500" onClick={() => setMode('delete')}>Delete</button>
+  </div>
+
+  return <form onSubmit={submit} className="space-y-3 border-t pt-3">
+    <h3 className="font-semibold">{mode === 'edit' ? 'Edit' : 'Delete'} {activityLabel(activity)} · {formatDateTime(activity.activityDateTime)}</h3>
+    {mode === 'edit' ? <div className="grid gap-3 sm:grid-cols-2">
+      <label className="field">Operator<input name="operator" maxLength={120} defaultValue={activity.operator ?? ''} /></label>
+      {run && <label className="field">Jars in this load<input name="jarCount" type="number" min="1" max="75" required defaultValue={activity.jarCount ?? ''} /></label>}
+      {fields.map(([key, label, kind]) => <label key={key} className="field">{label}
+        <input name={'detail-' + key} defaultValue={String(values[key] ?? '')}
+          type={kind === 'time' ? 'time' : kind ? 'number' : 'text'} step={kind === 'decimal' ? 'any' : undefined} />
+      </label>)}
+      <label className="field sm:col-span-2">Notes<textarea name="notes" rows={3} maxLength={5000} defaultValue={activity.notes ?? ''} /></label>
+      {run && <p className="sm:col-span-2">Reducing the count removes the highest-numbered labels for this run.</p>}
+    </div> : <p>This permanently removes this entry and its attached readings and photos. {run && `It also removes this load of ${activity.jarCount} jars and invalidates its QR labels. `}This cannot be undone.</p>}
+    {error && <p role="alert" className="text-red-500">{error}</p>}
+    <div className="flex flex-wrap justify-end gap-3">
+      <button type="button" disabled={busy} onClick={() => { setMode(null); setError('') }}>Cancel</button>
+      <button type="submit" disabled={busy} className={`rounded-lg px-4 py-2 font-semibold text-white ${mode === 'edit' ? 'bg-emerald-700' : 'bg-red-700'}`}>
+        {busy ? 'Updating…' : mode === 'edit' ? 'Save changes' : 'Delete permanently'}
+      </button>
+    </div>
+  </form>
+}
+
 function App() {
   const query = new URLSearchParams(window.location.search)
   const [batches, setBatches] = useState<Batch[]>([])
@@ -349,8 +420,20 @@ function App() {
     refresh().then(replayPendingActivities).catch((error: Error) => setFeedback({ kind: 'error', text: error.message }))
   }, [])
 
+  const historyProcess = currentTab?.id === 'liquid-culture' ? 'liquid-culture' : currentTab?.process
+  const [visible, setVisible] = useState(8)
+  const [older, setOlder] = useState<Activity[]>([])
+  const [moreError, setMoreError] = useState('')
+  const [loadingMore, setLoadingMore] = useState(false)
+  const historyRequest = useRef<AbortController | null>(null)
   useEffect(() => {
-    const process = currentTab?.process
+    historyRequest.current?.abort()
+    setLoadingMore(false)
+    setMoreError('')
+    setOlder([])
+    setVisible(8)
+    setExpandedActivityId(null)
+    const process = historyProcess
     if (!process) return
     const request = new AbortController()
     setProcessHistory(null)
@@ -359,7 +442,7 @@ function App() {
       .then((rows) => { if (!request.signal.aborted) setProcessHistory({ process, rows }) })
       .catch((error: Error) => { if (!request.signal.aborted) setProcessHistory({ process, rows: [], error: error.message }) })
     return () => request.abort()
-  }, [currentTab?.process, activities])
+  }, [historyProcess, activities])
 
   useEffect(() => {
     const selectedFlask = cultureFlasks.find((flask) => flask.id === cultureFlaskId)
@@ -596,8 +679,29 @@ function App() {
   ]
   const showOverview = !currentTab
   const selectedCultureFlask = cultureFlasks.find((flask) => flask.id === cultureFlaskId)
-  const tabHistory = processHistory?.process === currentTab?.process ? processHistory : null
-  const history = showOverview ? recentActivities : tabHistory?.rows ?? []
+  const tabHistory = processHistory?.process === historyProcess ? processHistory : null
+  const history = [...(showOverview ? recentActivities : tabHistory?.rows ?? []), ...older]
+  const showMore = async () => {
+    if (visible >= history.length) {
+      const request = new AbortController()
+      historyRequest.current = request
+      setLoadingMore(true)
+      setMoreError('')
+      try {
+        const query = new URLSearchParams({ after: history[history.length - 1].id, process: historyProcess ?? '' })
+        const page = await readJson<Activity[]>(await fetch(apiUrl('activities?' + query), { signal: request.signal }), 'History')
+        if (request.signal.aborted) return
+        setOlder(rows => [...rows, ...page])
+        if (!page.length) { setVisible(history.length + 1); return }
+      } catch (error) {
+        if (!request.signal.aborted) setMoreError(error instanceof Error ? error.message : 'Could not load older logs.')
+        return
+      } finally {
+        if (!request.signal.aborted) setLoadingMore(false)
+      }
+    }
+    setVisible(visible >= history.length ? visible + 8 : Math.min(visible + 8, history.length))
+  }
   const historyLoading = showOverview ? dataStatus === 'loading' : !tabHistory
   const historyError = showOverview ? dataError : tabHistory?.error
   const selectedEntryBatch = batches.find((batch) => batch.id === entryBatchId)
@@ -830,11 +934,11 @@ function App() {
 
         {feedback && <div className={`mb-5 flex items-center gap-3 rounded-xl border px-4 py-3 ${feedback.kind === 'success' ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-200' : 'border-rose-400/40 bg-rose-400/10 text-rose-200'}`}>{feedback.kind === 'success' ? <Check /> : <X />}{feedback.text}</div>}
 
-        {(showOverview || currentTab?.process) && <main className={`grid gap-6 ${showOverview ? 'xl:grid-cols-[0.9fr_1.1fr]' : ''}`}>
+        {(showOverview || historyProcess) && <main className={`grid gap-6 ${showOverview ? 'xl:grid-cols-[0.9fr_1.1fr]' : ''}`}>
           {showOverview && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">Recent batches</h2><span className="text-sm text-slate-500">{dataStatus === 'ready' ? batches.length : '—'}</span></div>{dataStatus !== 'ready' ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">{dataStatus === 'loading' ? 'Loading batch records…' : 'Batch records are unavailable until the API responds.'}</p> : batches.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">Start today’s batch in the Autoclave card.</p> : <div className="space-y-3">{batches.slice(0, 6).map((batch) => <div key={batch.id} className="rounded-xl border border-slate-200 bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs uppercase tracking-[0.15em] text-emerald-700">{batch.batchCode}</p><p className="mt-1 text-slate-600">{batch.jarCount} jars{batch.currentLocation && ` · ${batch.currentLocation}`}</p></div><span className="rounded-full border border-slate-200 px-3 py-1 text-sm text-slate-700">{batch.currentStage}</span></div><div className="mt-4 flex gap-2"><button onClick={() => setLabelBatch(batch)} aria-label={`Print label for ${batch.batchCode}`} title="Print label" className="flex min-h-11 items-center gap-2 rounded-lg border border-emerald-700/30 px-3 text-emerald-800"><QrCode className="h-4 w-4" /> Label</button><a href={scanPath(batch.qrToken)} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-3 text-slate-700"><ScanLine className="h-4 w-4" /> Scan</a></div></div>)}</div>}</section>}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold text-slate-900">{showOverview ? 'Recent activities' : `${currentTab?.label} history`}</h2><a href="#reports" className="text-sm font-medium text-emerald-700 hover:underline">All reports</a></div>
             <div className="divide-y divide-slate-100">
-              {historyLoading ? <p role="status" className="py-3 text-slate-500">Loading activity records…</p> : historyError ? <p role="alert" className="py-3 text-slate-500">{historyError}</p> : history.length === 0 ? <p className="py-3 text-slate-500">No recent entries.</p> : history.slice(0, 8).map((activity) => {
+              {historyLoading ? <p role="status" className="py-3 text-slate-500">Loading activity records…</p> : historyError ? <p role="alert" className="py-3 text-slate-500">{historyError}</p> : history.length === 0 ? <p className="py-3 text-slate-500">No recent entries.</p> : history.slice(0, visible).map((activity) => {
             const isExpanded = expandedActivityId === activity.id
             const details = activityDetailEntries(activity)
             return <article key={activity.id} className="py-2">
@@ -847,9 +951,17 @@ function App() {
                 {activity.notes && <div><h3 className="text-xs uppercase text-slate-500">Notes</h3><p className="mt-1 whitespace-pre-wrap">{activity.notes}</p></div>}
                 {details.length > 0 && <div><h3 className="text-xs uppercase text-slate-500">Entry details</h3><dl className="mt-1 grid gap-x-4 gap-y-2 sm:grid-cols-2">{details.map(([key, value]) => <div key={key}><dt className="text-slate-500">{entryFields[activity.processType || activity.type]?.find(([field]) => field === key)?.[1] ?? key.replace(/([A-Z])/g, ' $1')}</dt><dd className="break-words">{displayDetailValue(value)}</dd></div>)}</dl></div>}
                 {activity.sensorSnapshots?.length ? <div><h3 className="text-xs uppercase text-slate-500">Environment at entry</h3><div className="mt-1 space-y-1">{activity.sensorSnapshots.map((snapshot) => <p key={`${activity.id}-${snapshot.roomLocation}`}>{snapshot.roomLocation}: {snapshotSummary(snapshot)}</p>)}</div></div> : <p className="text-xs text-slate-500">No sensor snapshot attached.</p>}
+                <LogActions activity={activity} onSaved={async () => {
+                  setExpandedActivityId(null)
+                  await refresh()
+                }} />
               </div>}
             </article>
-          })}</div></section>
+          })}</div>
+            {moreError && <p role="alert">{moreError}</p>}
+            {!historyLoading && history.length > 0 && (visible < history.length || (visible === history.length && history.length % 100 === 0)) &&
+              <button type="button" className="mt-3 rounded-lg border px-4 py-2 text-sm" disabled={loadingMore} onClick={showMore}>{loadingMore ? 'Loading…' : 'Show older logs'}</button>}
+          </section>
         </main>}
       </div>
 

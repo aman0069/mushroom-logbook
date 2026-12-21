@@ -299,10 +299,12 @@ app.get('/api/activities', async (req, res, next) => {
   try {
     const process = typeof req.query.process === 'string' ? req.query.process.trim() : ''
     const activities = await prisma.activityLog.findMany({
-      where: process ? activityProcesses([process]) : undefined,
+      where: process === 'liquid-culture' ? { cultureFlaskLog: { action: { startsWith: 'Liquid culture ' } } }
+        : process ? activityProcesses([process]) : undefined,
       include: { batch: true, jar: true, sensorSnapshots: true, cultureFlaskLog: { include: { flask: true } } },
       orderBy: [{ activityDateTime: 'desc' }, { id: 'desc' }],
       take: 100,
+      ...(typeof req.query.after === 'string' ? { cursor: { id: req.query.after }, skip: 1 } : {}),
     })
     res.json(activities)
   } catch (error) {
@@ -326,6 +328,156 @@ app.get('/api/lab-scan', async (req, res, next) => {
     next(error)
   }
 })
+
+const correction = z.object({
+  operator: z.string().trim().max(120),
+  notes: z.string().trim().max(5000),
+  details: z.record(z.string().max(100), z.string().max(5000)),
+  jarCount: z.number().int().min(1).max(75).optional(),
+}).strict()
+
+async function addLabels(tx: Prisma.TransactionClient, batch: { id: string; batchCode: string; jarCount: number }, runId: string, count: number) {
+  const last = await tx.jar.aggregate({ where: { batchId: batch.id }, _max: { sequenceNumber: true } })
+  const offset = Math.max(batch.jarCount, last._max.sequenceNumber ?? 0)
+  await tx.jar.createMany({
+    data: Array.from({ length: count }, (_, index) => {
+      const sequenceNumber = offset + index + 1
+      return {
+        batchId: batch.id, autoclaveRunId: runId, sequenceNumber,
+        jarCode: `${batch.batchCode}-J${String(sequenceNumber).padStart(3, '0')}`,
+        qrToken: scanToken(),
+      }
+    }),
+  })
+}
+
+async function resizeRun(tx: Prisma.TransactionClient, batchId: string, id: string, previous: number, count: number) {
+  const batch = await tx.batch.findUniqueOrThrow({ where: { id: batchId } })
+  // Legacy labels were allocated in submission order, including gaps for unlabelled loads.
+  if (await tx.jar.count({ where: { batchId, autoclaveRunId: null } })) {
+    const runs = await tx.activityLog.findMany({
+      where: { batchId, ...activityProcesses(['Autoclave run']) },
+      orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+    })
+    // The original cycle counter records insertion order even for backdated logs.
+    const cycle = (row: typeof runs[number]) => Number(readDetails(row.detailsJson).autoclaveCycleNumber)
+    if (runs.every(row => Number.isInteger(cycle(row)))) runs.sort((a, b) => cycle(a) - cycle(b))
+    let offset = 0
+    for (const run of runs) {
+      const end = offset + (run.jarCount ?? 0)
+      await tx.jar.updateMany({
+        where: { batchId, autoclaveRunId: null, sequenceNumber: { gt: offset, lte: end } },
+        data: { autoclaveRunId: run.id },
+      })
+      offset = end
+    }
+    if (offset !== batch.jarCount || await tx.jar.count({ where: { batchId, autoclaveRunId: null } })) {
+      throw new RequestValidationError('Cannot match older jar labels to runs. Check the batch totals first.')
+    }
+  }
+  const labels = await tx.jar.findMany({
+    where: { batchId, autoclaveRunId: id }, orderBy: { sequenceNumber: 'asc' },
+    include: { _count: { select: { activityLogs: true, contaminationEvents: true } } },
+  })
+  if (labels.length && labels.length !== previous) throw new RequestValidationError('Jar labels do not match this load.')
+  const removed = labels.slice(count)
+  if (removed.some(jar => jar._count.activityLogs || jar._count.contaminationEvents)) {
+    throw new RequestValidationError('A jar in this load has linked records. Remove those records first or keep the jar count.')
+  }
+  if (removed.length) await tx.jar.deleteMany({ where: { id: { in: removed.map(jar => jar.id) } } })
+  if (labels.length && count > previous) await addLabels(tx, batch, id, count - previous)
+  await tx.batch.update({ where: { id: batchId }, data: { jarCount: { increment: count - previous } } })
+}
+
+const historyOrder = [{ activityDateTime: 'desc' }, { timestamp: 'desc' }, { id: 'desc' }] as const
+
+async function changeLog(req: express.Request, res: express.Response, next: express.NextFunction) {
+  try {
+    const id = String(req.params.id)
+    const edit = req.method === 'PATCH' ? correction.parse(req.body) : null
+    await prisma.$transaction(async tx => {
+      const log = await tx.activityLog.findUnique({ where: { id }, include: { cultureFlaskLog: true } })
+      if (!log) throw new RequestValidationError('This log no longer exists. Refresh the history.')
+      const { batchId, jarId } = log
+      const process = log.processType || log.type
+      const run = process === 'Autoclave run'
+      if (edit?.jarCount && !run) throw new RequestValidationError('Only autoclave loads can be resized.')
+      const count = edit ? edit.jarCount ?? log.jarCount : 0
+      if (run && batchId && count !== log.jarCount) await resizeRun(tx, batchId, id, log.jarCount ?? 0, count ?? 0)
+      if (edit) {
+        const details = readDetails(log.detailsJson)
+        if (Object.keys(edit.details).length && log.detailsJson && !Object.keys(details).length && !/^\s*\{\s*\}\s*$/.test(log.detailsJson)) {
+          throw new RequestValidationError('Legacy free-form details cannot be replaced. Edit only the operator, notes or count.')
+        }
+        for (const [key, value] of Object.entries(edit.details)) {
+          if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) || key === 'autoclaveCycleNumber' || key in Object.prototype) {
+            throw new RequestValidationError('Invalid detail field.')
+          }
+          details[key] = value.trim()
+        }
+        const detailsJson = Object.keys(edit.details).length ? JSON.stringify(details) : log.detailsJson
+        if ((detailsJson?.length ?? 0) > 20000) throw new RequestValidationError('Entry details are too long.')
+        await tx.activityLog.update({ where: { id }, data: {
+          operator: edit.operator || null, notes: edit.notes || null, detailsJson, jarCount: count,
+          googleSyncStatus: 'pending', googleSyncError: null,
+        } })
+      } else {
+        await tx.activityLog.delete({ where: { id } })
+      }
+
+      if (edit && run && batchId) {
+        await tx.batch.updateMany({
+          where: { id: batchId, autoclaveActivityId: id, notes: log.notes }, data: { notes: edit.notes || null },
+        })
+      }
+      if (batchId && stageProcesses.includes(process) && (!edit || process === 'Dark-room to light-room transfer')) {
+        const stages = await tx.activityLog.findMany({
+          where: { batchId, jarId, ...activityProcesses(stageProcesses) }, orderBy: [...historyOrder],
+        })
+        const latest = stages[0]
+        const location = stages.find(row => ['Autoclave run', 'Dark-room to light-room transfer'].includes(row.processType || row.type))
+        const transfer = location && (location.processType || location.type) !== 'Autoclave run'
+        const data = {
+          currentStage: latest ? ((latest.processType || latest.type) === 'Autoclave run' ? 'Autoclaved' : latest.processType || latest.type) : jarId ? 'Autoclaved' : 'Preparation',
+          currentLocation: transfer ? detailText(readDetails(location.detailsJson).destination) ?? null : location ? 'Autoclave' : jarId ? null : 'Preparation',
+        }
+        if (jarId) {
+          await tx.jar.update({ where: { id: jarId }, data: { ...data, movedAt: transfer ? location.activityDateTime : null } })
+        } else {
+          const batch = await tx.batch.findUniqueOrThrow({ where: { id: batchId } })
+          const first = stages.filter(row => (row.processType || row.type) === 'Autoclave run')
+            .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())[0]
+          await tx.batch.update({ where: { id: batchId }, data: {
+            ...data,
+            autoclaveActivityId: first?.id ?? null,
+            notes: batch.autoclaveActivityId === id && batch.notes === log.notes ? first?.notes ?? null : undefined,
+          } })
+        }
+      }
+      if (log.cultureFlaskLog && process.startsWith('Liquid culture ')) {
+        const flaskId = log.cultureFlaskLog.flaskId
+        const rows = await tx.activityLog.findMany({
+          where: { cultureFlaskLog: { flaskId, action: { startsWith: 'Liquid culture ' } } }, orderBy: [...historyOrder],
+        })
+        const actions = rows.map(row => row.processType || row.type)
+        const details = rows.map(row => readDetails(row.detailsJson))
+        await tx.cultureFlask.update({ where: { id: flaskId }, data: {
+          status: actions.map(action => flaskStatuses[action]).find(Boolean) ?? 'Not recorded',
+          preparedAt: rows[actions.indexOf('Liquid culture preparation')]?.activityDateTime ?? null,
+          strain: details.map(row => detailText(row.strain)).find(Boolean) ?? 'Cordyceps militaris',
+          sourceCulture: details.map(row => detailText(row.sourceCulture)).find(Boolean) ?? null,
+          notes: rows.find(row => row.notes)?.notes ?? null,
+        } })
+      }
+    })
+    res.json({ id })
+  } catch (error) {
+    next(error)
+  }
+}
+
+app.patch('/api/activities/:id', changeLog)
+app.delete('/api/activities/:id', changeLog)
 
 app.post('/api/activities', async (req, res, next) => {
   try {
@@ -375,10 +527,12 @@ app.post('/api/activities', async (req, res, next) => {
       let autoclaveCycleNumber: number | undefined
       if (autoclave) {
         if (!jarCount) throw new RequestValidationError('Autoclave runs require a jar count.')
-        const cycleCount = batch ? await tx.activityLog.count({
+        const runs = batch ? await tx.activityLog.findMany({
+          select: { detailsJson: true },
           where: { batchId: batch.id, ...activityProcesses(['Autoclave run']) },
-        }) : 0
-        autoclaveCycleNumber = cycleCount + 1
+        }) : []
+        autoclaveCycleNumber = 1 + runs.reduce((max, row) =>
+          Math.max(max, Number(readDetails(row.detailsJson).autoclaveCycleNumber) || 0), runs.length)
       }
 
       const flaskEntry = processType.startsWith('Liquid culture ')
@@ -473,20 +627,7 @@ app.post('/api/activities', async (req, res, next) => {
             ...(updatesStage ? { currentStage: stage, currentLocation: 'Autoclave' } : {}),
           },
         })
-        if (createJarLabels) {
-          const { id, batchCode, jarCount: priorJarCount } = batch
-          await tx.jar.createMany({
-            data: Array.from({ length: jarCount }, (_, index) => {
-              const sequenceNumber = priorJarCount + index + 1
-              return {
-                batchId: id,
-                jarCode: `${batchCode}-J${String(sequenceNumber).padStart(3, '0')}`,
-                sequenceNumber,
-                qrToken: scanToken(),
-              }
-            }),
-          })
-        }
+        if (createJarLabels) await addLabels(tx, batch, activity.id, jarCount)
       } else if (batch && updatesStage) {
         const transfer = processType === 'Dark-room to light-room transfer'
         const data = {

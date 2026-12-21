@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.5] - 2026-12-21
+
+### Added
+- Expand a saved activity to edit its operator, details, load count or notes, or confirm permanent deletion. Show older logs to reach earlier entries.
+- Protect jars with linked records and preserve surviving QR labels when correcting an autoclave load.
+
 ## [1.6.4] - 2026-12-21
 
 ### Fixed

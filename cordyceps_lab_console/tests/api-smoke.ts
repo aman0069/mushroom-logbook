@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -302,6 +302,7 @@ async function checkTraceability(otherBatchId: string, flaskId: string, backdate
 
 async function main() {
   if (existsSync(databasePath)) rmSync(databasePath)
+  writeFileSync(databasePath, '')
   await run(process.execPath, [prismaCli, 'db', 'push', '--skip-generate', '--accept-data-loss'], { DATABASE_URL: `file:${databasePath}` })
   const homeAssistant = startHomeAssistantStub()
   await new Promise<void>((resolve, reject) => {
@@ -342,8 +343,38 @@ async function main() {
       assert.equal(response.status, 201)
       assert.equal((await response.json() as { autoclaveCycleNumber: number }).autoclaveCycleNumber, cycle)
     }
-    const fourthCycle = await fetch(`http://127.0.0.1:${port}/api/activities`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ processType: 'Autoclave run', jarCount: 75, clientRequestId: 'smoke-autoclave-cycle-4' }) })
-    assert.equal(fourthCycle.status, 400)
+    const fourthCycle = await fetch(`http://127.0.0.1:${port}/api/activities`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ processType: 'Autoclave run', jarCount: 75, createJarLabels: true, clientRequestId: 'smoke-autoclave-cycle-4' }) })
+    assert.equal(fourthCycle.status, 201)
+    const { activityId, autoclaveCycleNumber } = await fourthCycle.json()
+    assert.equal(autoclaveCycleNumber, 4)
+    const api = `http://127.0.0.1:${port}/api`
+    const url = `${api}/activities/${activityId}`
+    const db = new PrismaClient({ datasourceUrl: `file:${databasePath}` })
+    try {
+      // Simulate labels created before the run link was introduced.
+      await db.jar.updateMany({ data: { autoclaveRunId: null } })
+      const edit = await fetch(url, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operator: 'Editor', notes: 'Corrected', details: { cycle: '2' }, jarCount: 2 }),
+      })
+      assert.equal(edit.status, 200)
+      const row = await db.activityLog.findUniqueOrThrow({ where: { id: activityId } })
+      assert.equal(row.notes, 'Corrected')
+      assert.equal(row.operator, 'Editor')
+      assert.deepEqual(JSON.parse(row.detailsJson!), { autoclaveCycleNumber: 4, cycle: '2' })
+      const jars = await db.jar.findMany({ where: { autoclaveRunId: activityId } })
+      assert.equal(jars.length, 2)
+      const linked = await db.activityLog.create({ data: {
+        type: 'Cooling observation', description: 'Linked', jarId: jars[0].id, batchId: prepBatchId,
+      } })
+      assert.equal((await fetch(url, { method: 'DELETE' })).status, 400)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId } }), 2)
+      assert.equal((await fetch(`${api}/activities/${linked.id}`, { method: 'DELETE' })).status, 200)
+      assert.equal((await fetch(url, { method: 'DELETE' })).status, 200)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId } }), 0)
+    } finally {
+      await db.$disconnect()
+    }
     const dailyBatches = await fetch(`http://127.0.0.1:${port}/api/batches`).then((response) => response.json()) as Array<{ jarCount: number; activityLogs: Array<{ processType: string }> }>
     assert.equal(dailyBatches.length, 1)
     assert.equal(dailyBatches[0].jarCount, 225)
