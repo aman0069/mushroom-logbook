@@ -1,14 +1,16 @@
+import { checkRecords } from './records'
 import assert from 'node:assert/strict'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { PrismaClient } from '@prisma/client'
 
-const databasePath = path.resolve('.tmp-api-smoke.db')
+const directory = mkdtempSync(path.join(tmpdir(), 'labos-smoke-'))
+const databasePath = path.join(directory, 'isolated.db')
 const port = '3123'
-const prismaCli = path.resolve('node_modules/prisma/build/index.js')
 const tsxCli = path.resolve('node_modules/tsx/dist/cli.mjs')
 
 const homeAssistantToken = 'smoke-test-home-assistant-token'
@@ -301,9 +303,7 @@ async function checkTraceability(otherBatchId: string, flaskId: string, backdate
 }
 
 async function main() {
-  if (existsSync(databasePath)) rmSync(databasePath)
-  writeFileSync(databasePath, '')
-  await run(process.execPath, [prismaCli, 'db', 'push', '--skip-generate', '--accept-data-loss'], { DATABASE_URL: `file:${databasePath}` })
+  await run(process.execPath, [tsxCli, 'server/migrate.ts'], { DATABASE_URL: `file:${databasePath}` })
   const homeAssistant = startHomeAssistantStub()
   await new Promise<void>((resolve, reject) => {
     homeAssistant.server.once('error', reject).listen(0, '127.0.0.1', resolve)
@@ -362,16 +362,31 @@ async function main() {
       assert.equal(row.notes, 'Corrected')
       assert.equal(row.operator, 'Editor')
       assert.deepEqual(JSON.parse(row.detailsJson!), { autoclaveCycleNumber: 4, cycle: '2' })
-      const jars = await db.jar.findMany({ where: { autoclaveRunId: activityId } })
+      const jars = await db.jar.findMany({ where: { autoclaveRunId: activityId, deletedAt: null } })
       assert.equal(jars.length, 2)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId, retiredBy: 'resize' } }), 73)
+      assert.equal((await fetch(url, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{"version":1}' })).status, 409)
+      const qr = `${api}/lab-scan?t=${jars[0].qrToken}`
+      assert.equal((await fetch(qr).then(r => r.json())).record.id, jars[0].id)
       const linked = await db.activityLog.create({ data: {
         type: 'Cooling observation', description: 'Linked', jarId: jars[0].id, batchId: prepBatchId,
       } })
       assert.equal((await fetch(url, { method: 'DELETE' })).status, 400)
-      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId } }), 2)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId, deletedAt: null } }), 2)
       assert.equal((await fetch(`${api}/activities/${linked.id}`, { method: 'DELETE' })).status, 200)
       assert.equal((await fetch(url, { method: 'DELETE' })).status, 200)
-      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId } }), 0)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId, deletedAt: null } }), 0)
+      assert.equal((await fetch(qr)).status, 404)
+      assert.equal((await fetch(`${api}/activities/${linked.id}/restore`, { method: 'POST' })).status, 400)
+      assert.equal((await fetch(`${url}/restore`, { method: 'POST' })).status, 200)
+      assert.equal((await fetch(`${url}/restore`, { method: 'POST' })).status, 200)
+      assert.equal((await fetch(qr).then(r => r.json())).record.id, jars[0].id)
+      assert.equal(await db.jar.count({ where: { autoclaveRunId: activityId, deletedAt: null } }), 2)
+      assert.equal((await fetch(url, { method: 'DELETE' })).status, 200)
+      const audit = await fetch(`${url}/audit`).then(r => r.json())
+      assert.deepEqual(audit.map((item: { action: string }) => item.action), ['delete', 'restore', 'delete', 'update', 'create'])
+      assert.equal(JSON.parse(audit[3].beforeJson).jarCount, 75)
+      assert.equal(JSON.parse(audit[3].afterJson).jarCount, 2)
     } finally {
       await db.$disconnect()
     }
@@ -406,7 +421,12 @@ async function main() {
     await checkCultivationReport(prepBatchId)
     const harvestHistory = await fetch(`http://127.0.0.1:${port}/api/activities?process=Harvest`).then((response) => response.json()) as Array<{ processType: string | null; type: string }>
     assert.equal(harvestHistory.length, 100)
+    const after = (harvestHistory[99] as unknown as { id: string }).id
+    const nextPage = await fetch(`${api}/activities?process=Harvest&after=${after}`).then(r => r.json())
+    assert.equal(nextPage.length, 2)
+    assert.equal(nextPage[1].id, 'report-000')
     assert.ok(harvestHistory.some(({ processType, type }) => processType === null && type === 'Harvest'))
+    await checkRecords(api)
     console.log('API smoke test passed: Home Assistant discovery and capture, validation, idempotency, traceability, and cultivation reporting')
   } finally {
     await new Promise<void>((resolve) => {
@@ -415,7 +435,7 @@ async function main() {
       server.kill()
     })
     await new Promise<void>((resolve) => homeAssistant.server.close(() => resolve()))
-    if (existsSync(databasePath)) rmSync(databasePath)
+    rmSync(directory, { recursive: true, force: true })
   }
 }
 

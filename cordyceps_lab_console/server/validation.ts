@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
+import { fieldError, processes } from '../src/features/activities/rules'
 import { homeAssistantMetrics } from './home-assistant'
 
 export class RequestValidationError extends Error {
@@ -8,12 +9,12 @@ export class RequestValidationError extends Error {
 export const conflict = () => new RequestValidationError('This record changed. Reload before editing again.', 409)
 
 export const activityInputSchema = z.object({
-  processType: z.string().trim().min(1),
-  activityDateTime: z.union([z.string().trim().min(1), z.date()]).optional(),
+  processType: z.string().trim().refine(name => processes.includes(name), 'Choose a valid activity process.'),
+  activityDateTime: z.union([z.string().trim().datetime({ offset: true }), z.date()]).optional(),
   activityTimeZone: z.string().trim().min(1).max(100).optional(),
   operator: z.string().trim().max(120).optional(),
   notes: z.string().trim().max(5000).optional(),
-  detailsJson: z.union([z.string().max(20000), z.record(z.string(), z.string())]).optional(),
+  detailsJson: z.union([z.string().max(20000), z.record(z.string().max(100), z.string().max(5000))]).optional(),
   batchId: z.string().trim().min(1).optional(),
   jarIds: z.array(z.string().trim().min(1)).max(500).optional(),
   createJarLabels: z.boolean().optional(),
@@ -71,6 +72,19 @@ export function activityProcesses(processes: string[]): Prisma.ActivityLogWhereI
   ] }
 }
 
+export function validateDetails(process: string, details: Record<string, unknown>) {
+  const values: Record<string, string> = {}
+  for (const [key, value] of Object.entries(details)) {
+    if (key in Object.prototype || (value != null && typeof value === 'object')) {
+      throw new RequestValidationError('Invalid activity detail.')
+    }
+    values[key] = String(value ?? '')
+  }
+  const error = fieldError(process, values)
+  if (error) throw new RequestValidationError(error)
+  if (JSON.stringify(details).length > 20000) throw new RequestValidationError('Entry details are too long.')
+}
+
 export function readDetails(details: string | null): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(details ?? '{}')
@@ -85,3 +99,17 @@ export function detailText(value: unknown) {
   return typeof value === 'string' ? value.trim() || undefined : undefined
 }
 
+export function decodePhoto({ name, dataUrl }: { name: string; dataUrl: string }) {
+  const match = /^data:(image\/(?:jpeg|png|webp));base64,([a-zA-Z0-9+/]+=*)$/.exec(dataUrl)
+  if (!match) throw new RequestValidationError('Choose a JPEG, PNG or WebP photograph.')
+  const [, mimeType, body] = match
+  const data = Buffer.from(body, 'base64')
+  const header = data.subarray(0, 8).toString('hex')
+  const valid = mimeType === 'image/jpeg' ? header.startsWith('ffd8ff')
+    : mimeType === 'image/png' ? header === '89504e470d0a1a0a'
+      : header.startsWith('52494646') && data.toString('ascii', 8, 12) === 'WEBP'
+  if (!valid || data.length > 1024 * 1024 || body !== data.toString('base64')) {
+    throw new RequestValidationError('Check the photograph format and 1 MiB size limit.')
+  }
+  return { data, mimeType, originalFilename: name, localPath: 'sqlite' }
+}
