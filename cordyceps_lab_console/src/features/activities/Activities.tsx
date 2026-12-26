@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, ClipboardList, History, Trash2 } from 'lucide-react'
 import { apiUrl } from '../../api'
 import { useLab } from '../../app/context'
 import { useDebounce, useQuery } from '../../app/hooks'
 import { dateTime } from '../../utilities/time'
+import { measures, metadata, valueText, type Reading } from '../environment/measure'
 import { reportDates } from '../analytics/dates'
 import { ProcessOptions } from './DetailFields'
 import { detailFields, displayKey, processLabel, run, type Fields } from './rules'
@@ -11,11 +12,7 @@ import { AuditHistory } from './AuditHistory'
 import RecordActions from './RecordActions'
 import './activities.css'
 
-type Snapshot = {
-  id: string; capturedAt: string; roomLocation?: string; source: string
-  temperatureC?: number; humidityRh?: number; co2Ppm?: number; lux?: number
-  temperatureStatus: string; humidityStatus: string; co2Status: string; luxStatus: string
-}
+type Snapshot = Reading & { id: string; capturedAt: string; source: string }
 type Activity = {
   id: string; version: number; type: string; processType?: string; activityDateTime: string
   deletedAt?: string; deletionReason?: string; operator?: string; notes?: string; jarCount?: number; detailsJson?: string
@@ -39,25 +36,41 @@ function getFields(raw?: string): Fields {
   return raw ? { 'Legacy details': raw } : {}
 }
 
-function reading(value: number | undefined, status: string, unit: string) {
-  return value == null ? (status === 'missing' ? 'Unmapped' : 'Unavailable') : String(value) + unit + (status === 'stale' ? ' (stale)' : '')
-}
-
 function Snapshots({ rows }: {rows: Snapshot[]}) {
   const { timezone } = useLab()
   if (!rows.length) return <p className="muted">No readings attached.</p>
-  return <div className="table-wrap"><table>
-    <caption>Environmental snapshots</caption>
-    <thead><tr><th>Location</th><th>Captured</th><th>Temperature</th><th>Humidity</th><th>CO₂</th><th>Light</th></tr></thead>
-    <tbody>{rows.map(row => <tr key={row.id}>
-      <td>{row.roomLocation || 'Unknown'}<br/><small className="muted">{row.source}</small></td>
-      <td>{dateTime(row.capturedAt, timezone)}</td>
-      <td>{reading(row.temperatureC, row.temperatureStatus, ' °C')}</td>
-      <td>{reading(row.humidityRh, row.humidityStatus, '%')}</td>
-      <td>{reading(row.co2Ppm, row.co2Status, ' ppm')}</td>
-      <td>{reading(row.lux, row.luxStatus, ' lx')}</td>
-    </tr>)}</tbody>
-  </table></div>
+  return <section className="snapshots">
+    <h3>Environmental snapshots</h3>
+    {rows.map(row => {
+      const sources = metadata(row)
+      return <div className="snapshot-room" key={row.id}>
+        <div className="between"><strong>{row.roomLocation || 'Unknown room'}</strong>
+          <time dateTime={row.capturedAt} className="muted">{dateTime(row.capturedAt, timezone)}</time></div>
+        <dl>{measures.map(([key, label, unit, field]) => {
+          const value = row[field]
+          const updated = Date.parse(sources[key]?.capturedAt)
+          const status = row[(key + 'Status') as 'temperatureStatus'|'humidityStatus'|'co2Status'|'luxStatus']
+          const stale = status === 'stale' || Date.parse(row.capturedAt) - updated > 30*60*1000
+          return <div key={key}>
+            <dt>{label}</dt>
+            <dd>{value == null ? (status === 'missing' ? 'Unmapped' : 'Unavailable') : valueText(value,unit)}
+              {value != null && stale && <small className="warning"> Stale at capture</small>}
+            </dd>
+          </div>
+        })}</dl>
+        <details>
+          <summary>Source · {row.source === 'home_assistant' ? 'Home Assistant' : row.source}</summary>
+          {measures.map(([key,label,,field]) => {
+            const source = sources[key]
+            if (!source?.entityId) return null
+            return <p key={key}>{label} · {source.entityId}
+              {row[field] != null && Number.isFinite(Date.parse(source.capturedAt)) && ' · ' + dateTime(source.capturedAt, timezone)}
+            </p>
+          })}
+        </details>
+      </div>
+    })}
+  </section>
 }
 
 function Entry({ row, direct, timeline }: {row: Activity; direct: boolean; timeline: boolean}) {
@@ -88,6 +101,7 @@ function Entry({ row, direct, timeline }: {row: Activity; direct: boolean; timel
         {row.batch && <a className="link" href={'#batch/' + encodeURIComponent(row.batch.id)}>{row.batch.batchCode}</a>}
         {row.jar && <a className="link" href={'#activities?jarId=' + encodeURIComponent(row.jar.id)}>{row.jar.jarCode}</a>}
         {flask && <a className="link" href={'#activities?flaskId=' + encodeURIComponent(flask.id)}>{flask.flaskCode}</a>}
+        {!row.deletedAt && process === 'Petri dish record' && <a className="link" href={'#labels?dishId=' + encodeURIComponent(row.id)}>Print dish label</a>}
         {!row.deletedAt && log.toString() && <a className="link" href={'#log?' + log}>Log related activity</a>}
       </div>
       {row.deletionReason && <p>{row.deletionReason}</p>}
@@ -118,11 +132,13 @@ const page = 25
 export default function Activities(props: Props) {
   const { timezone, refresh } = useLab()
   const direct = !!props.activityId
-  const [term, setTerm] = useState(props.search || '')
-  const [process, setProcess] = useState('')
-  const [from, setFrom] = useState('')
-  const [through, setThrough] = useState('')
-  const [cursor, setCursor] = useState<{key:string; ids:string[]}>({ key: '', ids: [] })
+  const previous = history.state?.activityFilters
+  const [term, setTerm] = useState(previous?.term ?? props.search ?? '')
+  const [process, setProcess] = useState(previous?.process ?? '')
+  const [from, setFrom] = useState(previous?.from ?? '')
+  const [through, setThrough] = useState(previous?.through ?? '')
+  const [cursor, setCursor] = useState<{key:string; ids:string[]}>(previous?.cursor ?? { key: '', ids: [] })
+  useEffect(()=>{ history.replaceState({...history.state,activityFilters:{term,process,from,through,cursor}},'') },[term,process,from,through,cursor])
   const q = useDebounce(term)
   const query = new URLSearchParams({ limit: String(page + 1) })
   let warning = ''
@@ -150,14 +166,14 @@ export default function Activities(props: Props) {
   const { data, error } = useQuery<Activity[]>(warning ? null : 'activities?' + query)
   return <section className="panel stack history-list">
     <div className="between">
-      <h2>{direct ? 'Activity details' : props.trash ? 'Deleted activities' : props.incomplete ? 'Missing operator' : props.batchId ? 'Batch timeline' : 'Activity history'}</h2>
+      <h2>{direct ? 'Saved record' : props.trash ? 'Deleted activities' : props.incomplete ? 'Missing operator' : props.batchId ? 'Batch timeline' : 'Activity history'}</h2>
       <div className="row no-print">
         {direct || props.trash || props.incomplete || props.jarId || props.flaskId || props.equipmentId ? <a className="link" href="#activities">All activities</a> :
           !props.batchId && <><a className="link" href="#queue">Drafts &amp; queue</a><a href="#trash" className="link"><Trash2/> Trash</a></>}
       </div>
     </div>
     {!direct && <div className="toolbar no-print">
-      <label>Search<input type="search" placeholder="Batch, notes, operator…" maxLength={200} value={term} onChange={e => setTerm(e.target.value)}/></label>
+      <label>Search<input type="search" placeholder="Find records" maxLength={200} value={term} onChange={e => setTerm(e.target.value)}/></label>
       <label>Activity type<select value={process} onChange={e => setProcess(e.target.value)}><option value="">All types</option><ProcessOptions /></select></label>
       <label>From<input type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
       <label>Through<input type="date" value={through} onChange={e => setThrough(e.target.value)} /></label>

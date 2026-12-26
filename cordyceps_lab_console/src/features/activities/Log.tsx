@@ -5,7 +5,7 @@ import { useQuery } from '../../app/hooks'
 import BatchPicker from '../../components/BatchPicker'
 import { cycleTimes } from '../../CycleTimes'
 import { localISO } from '../../utilities/time'
-import { getEntry, listEntries, newId, saveDraft, submit, type Draft } from '../../services/queue'
+import { DraftConflict, getEntry, listEntries, newId, saveDraft, submit, type Draft } from '../../services/queue'
 import { batchRequired, custom, detailFields, flaskProcess, initialFields, prepare, processLabel, processes, run, transfer } from './fields'
 import DetailFields, { ProcessOptions } from './DetailFields'
 import Photos from './Photos'
@@ -31,6 +31,8 @@ export default function Log(props: Props) {
   const [photosBusy, setPhotosBusy] = useState(false)
   const submitting = useRef(false)
   const latest = useRef(0)
+  const writing = useRef(Promise.resolve())
+  const committed = useRef<string>()
   const blank = (process: string): Draft => {
     const when = localISO(new Date(), lab.timezone)
     return {
@@ -51,7 +53,11 @@ export default function Log(props: Props) {
   useEffect(() => {
     let live = true
     if (source) getEntry(source).then(row => {
-      if (live && row?.state === 'draft' && row.draft) { setDraft(row.draft); setStored('Draft saved on this device') }
+      if (live && row?.state === 'draft' && row.draft) {
+        committed.current = row.draft.revision
+        setDraft(row.draft)
+        setStored('Draft saved on this device')
+      }
       else if (live) setError('This draft is no longer available. Review the queue before creating another entry.')
     }).catch(() => setError('Cannot open the draft on this device.')).finally(() => { if (live) setLoading(false) })
     listEntries().then(rows => { if (live) setDraftCount(rows.filter(row => row.state === 'draft').length) }).catch(() => setStored('Draft storage unavailable'))
@@ -59,15 +65,20 @@ export default function Log(props: Props) {
   }, [source])
 
   function change(patch: Partial<Draft>) {
-    const next = { ...draft, ...patch }
+    const next = { ...draft, ...patch, revision: newId() }
     setDraft(next)
     setError('')
     const revision = ++latest.current
     setStored('Saving draft…')
-    saveDraft(next).then(() => {
+    // Collapse superseded keystrokes while photo data is being written. Only
+    // advance the version after IndexedDB has committed the complete draft.
+    writing.current = writing.current.then(async () => {
+      if (revision !== latest.current) return
+      await saveDraft(next, committed.current)
+      committed.current = next.revision
       if (revision === latest.current) setStored('Draft saved on this device')
-    }).catch(() => {
-      if (revision === latest.current) setStored('Draft storage unavailable. Keep this page open.')
+    }).catch(error => {
+      if (revision === latest.current) setStored(error instanceof DraftConflict ? error.message : 'Draft storage unavailable. Keep this page open.')
     })
   }
 
@@ -90,7 +101,8 @@ export default function Log(props: Props) {
     setError('')
     const another = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'again'
     try {
-      const current = { ...draft, fields: values }
+      await writing.current
+      const current = { ...draft, revision: committed.current, fields: values }
       const payload = prepare(current, settings)
       const result = await submit(payload, current)
       lab.notify(result.message)
@@ -98,6 +110,7 @@ export default function Log(props: Props) {
       if (result.state === 'failed') location.hash = '#queue'
       else if (another) {
         latest.current++
+        committed.current = undefined
         presets.current = {}
         setDraft({ ...blank(process), batchId, jarId, flaskId, operator: draft.operator.trim() })
         setStored('')

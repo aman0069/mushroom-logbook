@@ -60,7 +60,7 @@ export default function Queue() {
       const disabled = busy || !!syncing
       return <article key={row.id} className="record-divider stack">
         <div className="toolbar"><h3>{processLabel(row.title)}</h3><span className="badge">{syncing ? 'Syncing' : row.state === 'failed' ? 'Failed' : row.state === 'draft' ? 'Draft' : 'Pending'}</span></div>
-        <small className="muted">Last changed {dateTime(new Date(row.updated).toISOString(), timezone)} · {row.attempts} attempts</small>
+        <small className="muted">Last changed {dateTime(new Date(row.updated).toISOString(), timezone)} · {row.attempts} {row.attempts === 1 ? 'attempt' : 'attempts'}</small>
         {row.error && <p className="error">{row.error}</p>}
         {remove !== row.id ? <div className="row">
           {row.state === 'draft' ? <a className="link" href={'#log?draft=' + encodeURIComponent(row.id)}>Resume draft</a> : <>

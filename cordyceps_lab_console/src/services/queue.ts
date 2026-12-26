@@ -21,6 +21,7 @@ export type Payload = {
 
 export type Draft = {
   id: string
+  revision?: string
   process: string
   when: string
   zone: string
@@ -139,11 +140,18 @@ export function listEntries() {
   })
 }
 
-export async function saveDraft(draft: Draft) {
-  const saved = await change(draft.id, record => !record || record.state === 'draft'
-    ? { id: draft.id, state: 'draft', updated: Date.now(), attempts: 0, draft }
-    : undefined)
-  if (!saved) throw new Error('This activity has already been submitted in another tab.')
+// Check and replace the exact draft version loaded by this tab. A late edit
+// must not replace another user's work or recreate a submitted draft.
+export class DraftConflict extends Error {
+  constructor() { super('This draft changed elsewhere. Copy your edits and reopen the current entry in Drafts and submissions.') }
+}
+
+export async function saveDraft(draft: Draft, previousRevision?: string) {
+  const saved = await change(draft.id, row => {
+    if ((row && row.state !== 'draft') || row?.draft?.revision !== previousRevision) return
+    return { id: draft.id, state: 'draft', updated: Date.now(), attempts: 0, draft: { ...draft, revision: draft.revision ?? newId() } }
+  })
+  if (!saved) throw new DraftConflict()
 }
 
 export async function removeEntry(id: string, updated: number) {
@@ -217,10 +225,10 @@ export async function deliver(id: string, manual = false): Promise<Submission> {
 export async function submit(payload: Payload, draft?: Draft): Promise<Submission> {
   const id = payload.clientRequestId
   const saved = await change(id, row => {
-    if (row && row.state !== 'draft') return
+    if ((row && row.state !== 'draft') || row?.draft?.revision !== draft?.revision) return
     return { id, payload, draft, updated: Date.now(), due: Date.now(), attempts: 0, state: 'pending' }
   })
-  if (!saved) throw new Error('Already in the queue. Check the submission status before trying again.')
+  if (!saved) throw new DraftConflict()
   return deliver(id)
 }
 

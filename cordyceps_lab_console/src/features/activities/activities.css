@@ -21,7 +21,12 @@
 .record-details>div>form { width:100% }
 .record-details dt { font-size:12px }
 .record-notes { white-space:pre-wrap }
-.history-entry caption { text-align:left; font-weight:600; margin-bottom:8px }
+.snapshots { padding:8px 0; font-size:13px }
+.snapshot-room { margin-top:8px; background:var(--raised); padding:12px; border-radius:8px }
+.snapshot-room dl { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-block:12px 4px }
+.snapshot-room dt, .snapshot-room details { font-size:12px }
+.snapshot-room summary { color:var(--primary); padding-bottom:0 }
+.snapshot-room details[open] summary { padding-bottom:8px }
 .history-entry td { white-space:normal; overflow-wrap:anywhere }
 @container (max-width:680px) {
   .history-labels { display:none }
@@ -34,6 +39,8 @@
   .quick-types button { padding:8px; font-size:12px }
 }
 @container (max-width:480px) {
+  .snapshot-room dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .snapshot-room summary { min-height:48px; padding-block:14px }
   .record-fields { grid-template-columns:100% }
   .record-form .toolbar>.row { width:100% }
   .record-form .toolbar>.row button { flex:1; padding-inline:8px }

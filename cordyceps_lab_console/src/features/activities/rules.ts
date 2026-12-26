@@ -48,6 +48,10 @@ export function detailFields(process: string): Detail[] {
 export const displayKey = (key: string) => key.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase())
 
 export function fieldError(process: string, values: Fields) {
+  if (['Culture register','Petri dish record','Agar record','Inoculation'].includes(process)) {
+    const keys = ['recordId','sourceCulture','cultureBatch','inocBatchId']
+    if (keys.some(key => /^(?:#AGAR-2026-1101|#LC-2026-1101|#MB-2026-1101|#INOC-2026-1102)$/i.test(values[key]?.trim()))) return 'Replace example identifiers before saving.'
+  }
   for (const [key, label, kind, min, max] of detailFields(process)) {
     const value = values[key]?.trim()
     if (key === 'recordId' && !value) return 'Enter a record ID.'
@@ -61,4 +65,3 @@ export function fieldError(process: string, values: Fields) {
   }
   if (process === 'Culture register' && values.verification === 'Pass' && !values.sieveMicron) return 'Include the recorded measurement to confirm verification.'
 }
-
