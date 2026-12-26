@@ -54,7 +54,7 @@ export async function captureSensorSnapshots(sensorInputs: SensorInput[] = []) {
         rawState,
         rawUnit: measurement.unit,
         capturedAt: state.last_updated ?? new Date().toISOString(),
-        status: valid ? 'home_assistant' : 'unavailable',
+        status: !valid ? 'unavailable' : state.last_updated && Date.now() - Date.parse(state.last_updated) > 1800000 ? 'stale' : 'home_assistant',
       }
     } catch {
       return unavailable
@@ -79,9 +79,8 @@ export async function captureSensorSnapshots(sensorInputs: SensorInput[] = []) {
       }
     }
     const statuses = readings.map(({ reading }) => reading.status)
-    snapshot.source = statuses.some((status) => status === 'home_assistant') ? 'home_assistant' : statuses.some((status) => status === 'unavailable') ? 'unavailable' : 'missing'
+    snapshot.source = statuses.some((status) => status === 'home_assistant' || status === 'stale') ? 'home_assistant' : statuses.some((status) => status === 'unavailable') ? 'unavailable' : 'missing'
     snapshot.metadataJson = JSON.stringify(metadata)
     return snapshot
   }))
 }
-

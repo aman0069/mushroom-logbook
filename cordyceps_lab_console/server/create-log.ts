@@ -36,6 +36,8 @@ export const createLog: RequestHandler = async (req, res, next) => {
     validateDetails(processType, details)
     const photos = input.photos?.map(decodePhoto) ?? []
     const sensorSnapshots = await captureSensorSnapshots(input.sensorInputs)
+    // A disconnected request must not enqueue a new transaction after a restore.
+    if (req.aborted || res.destroyed) return
 
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.activityLog.findUnique({ where: { clientRequestId }, include: { batch: true } })

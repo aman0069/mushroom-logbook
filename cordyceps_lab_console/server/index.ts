@@ -12,7 +12,7 @@ import { createLog } from './create-log'
 import { reporting } from './reporting'
 import { workspace } from './workspace'
 import { records } from './records'
-import { backups } from './backups'
+import { backups, writing } from './backups'
 import { legacyRouter } from './legacy'
 
 const app = express()
@@ -36,10 +36,10 @@ app.use('/api', backups, workspace, reporting, records)
 app.use('/api/legacy', legacyRouter)
 app.get('/api/reports/cultivation', cultivationReport)
 app.get('/api/home-assistant/entities', discoverHomeAssistantEntities)
-app.post('/api/activities', createLog)
-app.patch('/api/activities/:id', changeLog)
-app.delete('/api/activities/:id', changeLog)
-app.post('/api/activities/:id/restore', changeLog)
+app.post('/api/activities', writing(createLog))
+app.patch('/api/activities/:id', writing(changeLog))
+app.delete('/api/activities/:id', writing(changeLog))
+app.post('/api/activities/:id/restore', writing(changeLog))
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown API endpoint.' }))
 
 app.use(express.static(staticDirectory))

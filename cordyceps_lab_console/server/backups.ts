@@ -3,7 +3,7 @@ import { lstat, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { Router } from 'express'
+import { Router, type RequestHandler } from 'express'
 import { backupDirectory, backupPattern } from './storage'
 import { RequestValidationError } from './validation'
 
@@ -84,13 +84,14 @@ backups.post('/backups/:id/restore', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// Serve read requests while a snapshot is made. Postpone writes for the
-// duration of a confirmed restore, including sensor fetches before a commit.
-backups.use((req, res, next) => {
-  if (req.method !== 'GET' || req.path === '/culture-flasks') {
-    if (restoring) return res.status(503).json({ error: 'Restore in progress. Retry this change later.' })
+// Count the handler, not the HTTP connection. A client may disconnect
+// during capture, or while a Prisma transaction is still waiting for a lock.
+export function writing(handler: RequestHandler): RequestHandler {
+  return async (req, res, next) => {
+    if (restoring) return res.status(503).json({error:'Restore in progress. Retry this change later.'})
     writers++
-    res.once('close', () => { writers-- })
+    try { await handler(req, res, next) }
+    catch (err) { next(err) }
+    finally { writers-- }
   }
-  next()
-})
+}

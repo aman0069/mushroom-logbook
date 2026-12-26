@@ -1,3 +1,4 @@
+import { writing } from './backups'
 import type { Prisma } from '@prisma/client'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -91,7 +92,7 @@ const batchChanges = z.object({
   notes: z.string().trim().max(5000).nullable().optional(),
 }).strict()
 
-records.patch('/batches/:id', async (req, res, next) => {
+records.patch('/batches/:id', writing(async (req, res, next) => {
   try {
     const { version, operator, ...changes } = batchChanges.parse(req.body)
     const id = req.params.id
@@ -109,9 +110,9 @@ records.patch('/batches/:id', async (req, res, next) => {
     if (!batch) return res.status(404).json({ error: 'Batch not found.' })
     res.json(batch)
   } catch (error) { next(error) }
-})
+}))
 
-records.get('/culture-flasks', async (req, res, next) => {
+records.get('/culture-flasks', writing(async (req, res, next) => {
   try {
     // Some installations were initialized by db push, without migration 0003's inventory.
     if (await prisma.cultureFlask.count() === 0) {
@@ -134,7 +135,7 @@ records.get('/culture-flasks', async (req, res, next) => {
       orderBy: { flaskCode: 'asc' },
     }))
   } catch (error) { next(error) }
-})
+}))
 
 records.get('/activities', async (req, res, next) => {
   try {

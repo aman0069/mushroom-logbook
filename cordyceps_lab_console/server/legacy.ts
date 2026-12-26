@@ -1,3 +1,4 @@
+import { writing } from './backups'
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from './db'
@@ -40,7 +41,7 @@ const labels = z.object({
   })).min(1).max(100),
 })
 
-legacyRouter.post('/labels', async (req, res, next) => {
+legacyRouter.post('/labels', writing(async (req, res, next) => {
   try {
     const input = labels.parse(req.body)
     const rows = await prisma.$transaction(async tx => {
@@ -60,4 +61,4 @@ legacyRouter.post('/labels', async (req, res, next) => {
     })
     res.json(rows)
   } catch (error) { next(error) }
-})
+}))
