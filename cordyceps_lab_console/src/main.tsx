@@ -1,5 +1,5 @@
 import ReactDOM from 'react-dom/client'
-import '@fontsource-variable/inter/latin.css'
+import '@fontsource-variable/inter'
 import './styles/base.css'
 import './styles/shell.css'
 import App from './App'

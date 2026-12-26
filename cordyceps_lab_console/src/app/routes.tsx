@@ -6,7 +6,7 @@ const Batches=lazy(()=>import('../features/batches/Batches'))
 const Batch=lazy(()=>import('../features/batches/Batch'))
 const Activities=lazy(()=>import('../features/activities/Activities'))
 const Log=lazy(()=>import('../features/activities/Log'))
-const Queue=lazy(()=>import('../features/activities/Queue'))
+import Queue from '../features/activities/Queue'
 const Migration=lazy(()=>import('../features/activities/Migration'))
 const Analytics=lazy(()=>import('../features/analytics/Analytics'))
 const Environment=lazy(()=>import('../features/environment/Environment'))
