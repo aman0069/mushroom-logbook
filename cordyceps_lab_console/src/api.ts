@@ -15,3 +15,12 @@ export async function readJson<T>(response: Response, endpoint: string): Promise
   }
   return payload as T
 }
+
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(apiUrl(path), { cache:'no-store', ...options })
+  return readJson<T>(response, path.split('?')[0])
+}
+
+export const send = <T>(path:string, value:unknown, method='POST') => request<T>(path, {
+  method, headers: { 'Content-Type':'application/json' }, body: JSON.stringify(value),
+})
