@@ -23,7 +23,7 @@ const pending = z.object({
   payload: z.object({
     clientRequestId: z.string(), processType: z.string(), operator: operatorName,
     activityDateTime: z.string().datetime({ offset: true }), activityTimeZone: z.string().optional(),
-    detailsJson: z.record(z.string()).optional(), notes: z.string().max(5000).optional(),
+    detailsJson: z.record(z.string(), z.string()).optional(), notes: z.string().max(5000).optional(),
     batchId: z.string().min(1).optional(), jarIds: z.array(z.string().min(1)).max(1).optional(),
     jarCount: z.number().int().min(1).max(75).optional(), createJarLabels: z.boolean().optional(),
     cultureFlaskId: z.string().min(1).optional(), sensorInputs: prefs.shape.sensors,

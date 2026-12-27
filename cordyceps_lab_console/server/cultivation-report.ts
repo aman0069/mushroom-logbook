@@ -90,7 +90,7 @@ export const cultivationReport: RequestHandler = async (req, res, next) => {
   const filters = filtersSchema.safeParse(req.query)
   if (!filters.success) {
     const issue = filters.error.issues[0]
-    return res.status(400).json({ error: issue.path.length ? `Invalid report filter: ${issue.path[0]}.` : issue.message })
+    return res.status(400).json({ error: issue.path.length ? `Invalid report filter: ${String(issue.path[0])}.` : issue.message })
   }
   const data = filters.data
   const where = reportFilter(data)

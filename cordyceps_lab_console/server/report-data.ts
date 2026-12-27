@@ -5,7 +5,7 @@ export { processFilter, readDetails }
 
 export const instant = z.string().datetime({ offset: true }).transform((value) => new Date(value)).pipe(z.date())
 const filterText = z.string().trim().min(1).max(120)
-const page = z.string().regex(/^[1-9]\d{0,6}$/).transform(Number).default('1')
+const page = z.string().regex(/^[1-9]\d{0,6}$/).transform(Number).default(1)
 export const filtersSchema = z.object({
   from: instant.optional(),
   to: instant.optional(),
