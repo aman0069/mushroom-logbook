@@ -14,18 +14,20 @@ The fixture covers the exact target record counts plus 25,000 sensor snapshots a
 
 ## Observed results
 
-|Request|Median ms|Min–max ms|Response bytes|
-|---|---:|---:|---:|
-|January 2026 dashboard|58.6|53.9–64.9|1,326|
-|25 compact batches|3.4|2.9–4.8|9,901|
-|Search for SYN-9999|15.4|13.7–21.8|397|
-|100 activities after a50000|21.8|16.8–33.0|142,451|
-|One batch with five jars|2.0|1.9–2.6|1,987|
-|Ten linked photograph references|3.4|2.1–5.2|1,085|
-|Single photograph payload|2.0|1.6–4.2|8,192|
-|One batch report|25.9|23.6–33.4|8,246|
-|Production summary over 10,000 harvests|292.2|280.1–319.4|22,275|
-|Overview across 100,000 activities|578.4|530.7–639.0|21,539|
+The first run captured the optimized query before the dependency refresh. The final run followed a clean install with Vite 7 and Zod 4 on a resumed Cloud workspace with the same CPU model and quota. Both runs used the same fixture. The difference between runs does not establish a cause.
+
+|Request|First median ms|First min–max ms|Final median ms|Final min–max ms|Response bytes|
+|---|---:|---:|---:|---:|---:|
+|January 2026 dashboard|58.6|53.9–64.9|82.0|73.5–177.0|1,326|
+|25 compact batches|3.4|2.9–4.8|7.5|3.5–10.0|9,901|
+|Search for SYN-9999|15.4|13.7–21.8|21.1|17.6–24.7|397|
+|100 activities after a50000|21.8|16.8–33.0|25.8|22.1–27.3|142,451|
+|One batch with five jars|2.0|1.9–2.6|3.8|3.6–4.5|1,987|
+|Ten linked photograph references|3.4|2.1–5.2|4.3|2.1–6.0|1,085|
+|Single photograph payload|2.0|1.6–4.2|1.8|1.5–5.9|8,192|
+|One batch report|25.9|23.6–33.4|41.8|32.6–42.4|8,246|
+|Production summary over 10,000 harvests|292.2|280.1–319.4|430.0|378.5–548.6|22,275|
+|Overview across 100,000 activities|578.4|530.7–639.0|671.6|619.3–970.9|21,539|
 
 The dashboard query originally took 132.9 ms median in a run on the same synthetic data. Splitting the current and legacy process lookups into disjoint indexed queries reduced that median to 58.6 ms. Raw timings vary with host load. The changed query also retains a fallback for legacy nonstandard numeric strings, which can cost more than the canonical fixture.
 
