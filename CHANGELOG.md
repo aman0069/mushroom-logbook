@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] — AryaShrooms LabOS
+
+### Upgrade notes
+- Back up the stopped add-on and retain the original browser profiles before updating in place. Verify the [migration and rollback procedure](docs/DATA_MIGRATION.md). The first startup checks the schema and makes a verified copy of recognized older databases.
+- Import recoverable browser data separately on each original origin. Review [legacy data and the offline queue](docs/BROWSER_DATA.md).
+
+### Added
+- A unified responsive workspace with light, dark, system and Home Assistant appearance options, reminders, global search and QR lookup.
+- Batch timelines, photos, related records, archive controls, equipment and flask inventory, audit history, restore, and individually versioned corrections.
+- Durable submission retry, sensor status and derived displays, room thresholds, accessible analytics and CSV, JSON and printable exports.
+- Snapshot verification, restore preview and rollback copies. Stable codes continue to resolve through the existing add-on identity.
+
+### Changed or removed
+- Replaced the Logbook and F43 mode switch, duplicate entry screens, QR implementations and separate history pages. Reference worksheets, reports and labels now print separately. Specialist calculators are in Tools.
+- Removed routine permanent deletion, browser-only confirmed registers, startup schema push and unneeded animation, CORS and utility CSS dependencies. No default operator or successful equipment outcome is assumed.
+
+See [QA and limitations](docs/QA.md) before deployment.
+
 ## [1.6.6] - 2026-12-21
 
 ### Changed

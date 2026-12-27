@@ -18,6 +18,9 @@ model Batch {
   jarCount            Int      @default(0)
   qrToken             String   @unique
   barcodeValue        String   @unique
+  rack                String?
+  shelf               String?
+  version             Int      @default(1)
   notes               String?
   autoclaveActivityId String?  @unique
   createdAt           DateTime @default(now())
@@ -28,6 +31,11 @@ model Batch {
   contaminationEvents ContaminationEvent[]
   photos              ActivityPhoto[]
   sensorSnapshots     SensorSnapshot[]
+  auditEvents         AuditEvent[]
+
+  @@index([status, dateCreated, id])
+  @@index([dateCreated, id])
+  @@index([currentLocation])
 }
 
 model Jar {
@@ -43,12 +51,15 @@ model Jar {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   movedAt         DateTime?
+  deletedAt       DateTime?
+  retiredBy       String?
 
   batch               Batch                @relation(fields: [batchId], references: [id], onDelete: Cascade)
   activityLogs        ActivityLog[]
   contaminationEvents ContaminationEvent[]
 
   @@unique([batchId, sequenceNumber])
+  @@index([autoclaveRunId, deletedAt])
 }
 
 model ActivityLog {
@@ -57,6 +68,10 @@ model ActivityLog {
   processType      String?
   activityDateTime DateTime         @default(now())
   timestamp        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  deletedAt        DateTime?
+  deletionReason   String?
+  version          Int              @default(1)
   description      String
   operator         String?
   notes            String?
@@ -74,6 +89,14 @@ model ActivityLog {
   sensorSnapshots  SensorSnapshot[]
   cultureFlaskLog  CultureFlaskLog?
 
+  auditEvents AuditEvent[]
+
+  @@index([batchId, deletedAt, activityDateTime, id])
+  @@index([jarId, deletedAt])
+  @@index([deletedAt, activityDateTime, id])
+  @@index([deletedAt, operator])
+  @@index([deletedAt, processType, activityDateTime])
+  @@index([updatedAt, id])
   @@index([activityDateTime])
   @@index([processType])
 }
@@ -84,10 +107,14 @@ model ActivityPhoto {
   localPath        String
   originalFilename String
   mimeType         String
+  data             Bytes?
   createdAt        DateTime    @default(now())
   activity         ActivityLog @relation(fields: [activityId], references: [id], onDelete: Cascade)
   batchId          String?
   batch            Batch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([activityId])
+  @@index([batchId])
 }
 
 model SensorSnapshot {
@@ -108,6 +135,10 @@ model SensorSnapshot {
   activity          ActivityLog @relation(fields: [activityId], references: [id], onDelete: Cascade)
   batchId           String?
   batch             Batch?      @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([activityId])
+  @@index([batchId, capturedAt])
+  @@index([capturedAt])
 }
 
 model ContaminationEvent {
@@ -123,16 +154,16 @@ model ContaminationEvent {
 }
 
 model CultureFlask {
-  id            String   @id @default(cuid())
-  flaskCode     String   @unique
-  capacityMl    Int      @default(500)
-  strain        String   @default("Cordyceps militaris")
+  id            String    @id @default(cuid())
+  flaskCode     String    @unique
+  capacityMl    Int       @default(500)
+  strain        String    @default("Cordyceps militaris")
   sourceCulture String?
-  status        String   @default("Not recorded")
+  status        String    @default("Not recorded")
   preparedAt    DateTime?
   notes         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   logs CultureFlaskLog[]
 }
@@ -148,4 +179,27 @@ model CultureFlaskLog {
   activity ActivityLog  @relation(fields: [activityId], references: [id], onDelete: Cascade)
 
   @@index([flaskId])
+}
+
+model AuditEvent {
+  id         String       @id @default(cuid())
+  activityId String?
+  activity   ActivityLog? @relation(fields: [activityId], references: [id], onDelete: Restrict)
+  batchId    String?
+  batch      Batch?       @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  action     String
+  operator   String?
+  reason     String?
+  beforeJson String?
+  afterJson  String?
+  createdAt  DateTime     @default(now())
+
+  @@index([activityId, createdAt])
+  @@index([batchId, createdAt])
+}
+
+model KeyValue {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }

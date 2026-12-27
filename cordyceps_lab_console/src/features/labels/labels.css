@@ -1,0 +1,50 @@
+.label-sheet {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.label-sheet figure {
+  background: white;
+  color: black;
+  width: 56mm;
+  height: 56mm;
+  padding: 2mm 3mm;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  font-size: 9pt;
+  line-height: 1.2;
+  break-inside: avoid;
+}
+.label-sheet b {
+  font-size: 8pt;
+}
+.label-sheet img {
+  width: 30mm;
+  height: 30mm;
+}
+.label-sheet .code128 {
+  width: 44mm;
+  height: 8mm;
+  margin-top: 1mm;
+}
+@media print {
+  body:has(.labels) .page-heading {
+    display: none;
+  }
+  .label-sheet {
+    gap: 0;
+  }
+  .thermal .label-sheet {
+    display: block;
+  }
+  .thermal .label-sheet figure {
+    margin: auto;
+    break-after: page;
+  }
+  .thermal .label-sheet figure:last-child {
+    break-after: auto;
+  }
+}

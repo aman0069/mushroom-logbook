@@ -1,6 +1,6 @@
-name: "Cordyceps Lab Console (F43 SOP Suite)"
-description: "Local-first Cordyceps militaris (Agripie F43) cultivation logbook, SOP register suite, QR label generator, and Home Assistant environmental tracker."
-version: "1.6.6"
+name: "AryaShrooms LabOS"
+description: "Local laboratory records, batch traceability, labels and Home Assistant sensor history."
+version: "2.0.0"
 slug: "cordyceps_lab_console"
 init: false
 arch:
@@ -10,7 +10,7 @@ arch:
 ingress: true
 ingress_port: 3001
 panel_icon: "mdi:mushroom-outline"
-panel_title: "Cordyceps Lab"
+panel_title: "AryaShrooms LabOS"
 homeassistant_api: true
 map:
   - data:rw

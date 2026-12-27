@@ -7,6 +7,6 @@ export HA_TOKEN="${HA_TOKEN:-${SUPERVISOR_TOKEN:-}}"
 
 mkdir -p /data
 
-npx prisma db push --skip-generate
+node --import tsx server/migrate.ts
 
 exec npm run server

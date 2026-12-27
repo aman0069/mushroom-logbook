@@ -1,0 +1,52 @@
+.report-filters { align-items:flex-start }
+.report-filters .icon { margin-top:24px }
+.report-downloads { gap:8px }
+.analytics button[aria-pressed=true] { color:var(--primary); border-color:var(--primary); background:var(--tint) }
+.report-metrics {
+  display:grid;
+  gap:16px;
+  grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr));
+}
+.report-metrics dt { font-size:13px; font-weight:500 }
+.report-metrics dd { font-size:22px; font-weight:625; letter-spacing:-.04em }
+.report-bars figcaption { margin-top:8px; font-size:12px }
+.report-bars .report-bar {
+  display:grid;
+  align-items:center;
+  grid-template-columns:minmax(120px,25%) minmax(48px,1fr) minmax(80px,auto);
+  gap:16px;
+  width:100%;
+  border:0;
+  background:none;
+  text-align:left;
+  font-size:13px;
+  font-weight:500;
+  padding:8px 4px;
+}
+.report-bar b { text-align:right }
+.report-bars button:hover { background:var(--raised); color:var(--primary) }
+.bar-rail,.bar-rail>span { display:block; height:10px; background:var(--border); border-radius:2px }
+.bar-rail>span { background:var(--primary) }
+.report-pages { justify-content:flex-end }
+.report-history { scroll-margin-top:80px }
+.report-history time { white-space:nowrap }
+.report-history td { overflow-wrap:anywhere }
+.report-detail { max-width:32em; white-space:pre-line }
+.report-history tr:has(.report-detail) { break-inside:avoid }
+@media (max-width:700px) {
+  .report-metrics { grid-template-columns:1fr 1fr }
+  .report-metrics dd { font-size:19px }
+  .report-filters .icon { margin-top:24px }
+  .report-filters .picker { flex-basis:160px }
+  .report-history td { min-width:108px }
+  .report-history td:last-child { min-width:160px }
+  .report-history a { min-height:48px; display:inline-flex; align-items:center }
+  .report-bars .report-bar { grid-template-columns:1fr auto; gap:4px 8px }
+  .report-bar b { grid-area:1/2 }
+  .report-bar .bar-rail { grid-column:1/-1 }
+  .report-downloads .button { padding:8px 10px; gap:4px }
+}
+@media print {
+  .report-bars .report-bar { display:grid!important }
+  .report-bars .bar-rail { print-color-adjust:exact }
+}
