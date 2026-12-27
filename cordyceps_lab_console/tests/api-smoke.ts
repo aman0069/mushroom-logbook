@@ -198,6 +198,50 @@ async function checkCultivationReport(batchId: string) {
   }
 }
 
+async function checkDataExports(databasePath: string) {
+  const prisma = new PrismaClient({ datasourceUrl: `file:${databasePath}` })
+  try {
+    await prisma.activityLog.create({
+      data: {
+        id: 'export-formula-test',
+        type: 'Other / custom activity',
+        processType: 'Other / custom activity',
+        description: 'Formula safety test',
+        operator: '=SUM(1,2)',
+        notes: '@unsafe',
+        detailsJson: '{"sample":"Export test"}',
+      },
+    })
+  } finally {
+    await prisma.$disconnect()
+  }
+
+  const api = `http://127.0.0.1:${port}/api/export`
+  const jsonResponse = await fetch(`${api}/data`)
+  assert.equal(jsonResponse.status, 200)
+  assert.equal(jsonResponse.headers.get('cache-control'), 'no-store')
+  assert.match(jsonResponse.headers.get('content-disposition') ?? '', /AryaShrooms-LabOS-data-\d{4}-\d{2}-\d{2}\.json/)
+  const json = await jsonResponse.json()
+  assert.equal(json.schema, 'arya-shrooms-labos-data')
+  assert.equal(json.exportVersion, '1.0')
+  assert.ok(!Object.hasOwn(json, 'settings'))
+  assert.ok(Number.isFinite(Date.parse(json.exportedAt)))
+  for (const key of ['batches', 'jars', 'activityLogs', 'activityPhotos', 'sensorSnapshots', 'contaminationEvents', 'cultureFlasks', 'cultureFlaskLogs']) {
+    assert.ok(Array.isArray(json[key]), `${key} should be an array`)
+  }
+  assert.ok(json.activityLogs.some((activity: { id: string }) => activity.id === 'export-formula-test'))
+
+  const csvResponse = await fetch(`${api}/activities.csv`)
+  assert.equal(csvResponse.status, 200)
+  assert.equal(csvResponse.headers.get('cache-control'), 'no-store')
+  assert.match(csvResponse.headers.get('content-disposition') ?? '', /AryaShrooms-LabOS-activities-\d{4}-\d{2}-\d{2}\.csv/)
+  const csv = await csvResponse.text()
+  assert.match(csv, /"Activity ID","Activity timestamp \(UTC\)","Process"/)
+  assert.match(csv, /"'=SUM\(1,2\)"/)
+  assert.match(csv, /"'@unsafe"/)
+  assert.match(csv, /"export-formula-test"/)
+}
+
 async function checkTraceability(otherBatchId: string, flaskId: string, backdatedFlaskId: string) {
   const api = `http://127.0.0.1:${port}/api`
   const post = (body: Record<string, unknown>) => fetch(`${api}/activities`, {
@@ -404,6 +448,7 @@ async function main() {
     assert.equal(activities.filter((activity) => activity.clientRequestId === body.clientRequestId).length, 1)
     await checkTraceability(prepBatchId, preparedFlask.id, flasks[1].id)
     await checkCultivationReport(prepBatchId)
+    await checkDataExports(databasePath)
     const harvestHistory = await fetch(`http://127.0.0.1:${port}/api/activities?process=Harvest`).then((response) => response.json()) as Array<{ processType: string | null; type: string }>
     assert.equal(harvestHistory.length, 100)
     assert.ok(harvestHistory.some(({ processType, type }) => processType === null && type === 'Harvest'))

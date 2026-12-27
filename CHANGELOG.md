@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0] - 2026-12-27
+
+### Added
+- Complete JSON and CSV exports for server records and all activities are available in Config.
+
 ## [1.6.6] - 2026-12-21
 
 ### Changed

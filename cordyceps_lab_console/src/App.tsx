@@ -3,7 +3,7 @@ import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, Check, ClipboardList, Droplets, FlaskConical, Gauge, Layers3, Microscope, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRightLeft, Beaker, ChartNoAxesCombined, Check, ClipboardList, Download, Droplets, FlaskConical, Gauge, Layers3, Microscope, Printer, QrCode, RefreshCw, ScanLine, Settings, Snowflake, Sun, Syringe, Thermometer, Wind, Wrench, X, type LucideIcon } from 'lucide-react'
 import F43Console from './F43Console'
 import SensorSettings, { type SensorInput } from './SensorSettings'
 import { apiUrl, readJson } from './api'
@@ -797,6 +797,18 @@ function App() {
             ...current,
             sensors: update(current.sensors),
           }))} />
+          <section className="mt-6 border-t border-slate-200 pt-5" aria-labelledby="data-export-heading">
+            <h2 id="data-export-heading" className="font-semibold text-slate-900">Data export</h2>
+            <p className="mt-1 text-sm text-slate-600">Download every server-side lab record or all activity rows for spreadsheet use.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <a href={apiUrl('/export/data')} download className="flex min-h-11 items-center gap-2 rounded-lg border border-emerald-700 bg-emerald-50 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-100">
+                <Download className="h-4 w-4" aria-hidden="true" /> Download complete JSON
+              </a>
+              <a href={apiUrl('/export/activities.csv')} download className="flex min-h-11 items-center gap-2 rounded-lg border border-cyan-700 bg-cyan-50 px-3 text-sm font-semibold text-cyan-800 hover:bg-cyan-100">
+                <Download className="h-4 w-4" aria-hidden="true" /> Download all activities CSV
+              </a>
+            </div>
+          </section>
           <p className="mt-5 text-sm text-slate-600">Defaults are stored in this browser. New entries default to the browser’s local time and can be edited before saving. HA add-on sensor reads use its Supervisor token.</p>
         </section>
       </div>

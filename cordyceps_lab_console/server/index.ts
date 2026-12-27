@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { prisma } from './db'
 import { cultivationReport } from './cultivation-report'
 import { discoverHomeAssistantEntities, homeAssistantConnection, homeAssistantMetrics, normalizeSensorValue, readSensorMeasurement } from './home-assistant'
+import { exportActivitiesCsv, exportData } from './data-export'
 
 const app = express()
 const port = Number(process.env.PORT ?? 3001)
@@ -313,6 +314,8 @@ app.get('/api/activities', async (req, res, next) => {
 })
 
 app.get('/api/reports/cultivation', cultivationReport)
+app.get('/api/export/data', exportData)
+app.get('/api/export/activities.csv', exportActivitiesCsv)
 app.get('/api/home-assistant/entities', discoverHomeAssistantEntities)
 
 app.get('/api/lab-scan', async (req, res, next) => {
