@@ -9,14 +9,15 @@
   grid-template-columns: repeat(4, 1fr);
   padding: 20px 0;
 }
-.overview a {
+.home .overview > a {
+  display: block;
   color: var(--muted);
   font-size: 13px;
   font-weight: 480;
   padding: 0 clamp(16px, 2vw, 32px);
   border-right: 1px solid var(--border);
 }
-.overview a:last-child {
+.home .overview > a:last-child {
   border: none;
 }
 .overview span,
@@ -117,7 +118,7 @@
   text-underline-offset: 3px;
 }
 @media (max-width: 1050px) {
-  .overview a {
+  .home .overview > a {
     font-size: 12px;
     padding: 0 12px;
   }
@@ -141,7 +142,7 @@
     gap: 16px 0;
     padding: 16px 0;
   }
-  .overview a:nth-child(2) {
+  .home .overview > a:nth-child(2) {
     border: none;
   }
   .overview span {

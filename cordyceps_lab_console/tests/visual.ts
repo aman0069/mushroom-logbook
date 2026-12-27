@@ -200,6 +200,18 @@ try {
         await p.waitForFunction(() => document.querySelector('main h1') && !document.querySelector('.skeleton'))
         await p.waitForTimeout(110)
         await p.locator('main > :nth-child(2)').first().waitFor({ timeout: 7000 })
+        if (name === 'home') {
+          await p.locator('.overview strong').first().waitFor()
+          await p.evaluate(() => document.fonts.ready)
+          const readable = await p.locator('.overview strong').evaluateAll((values) =>
+            values.length === 4 && values.every((value) => {
+              const rect = value.getBoundingClientRect()
+              const label = value.previousElementSibling!.getBoundingClientRect()
+              return rect.top >= label.bottom && rect.height <= parseFloat(getComputedStyle(value).lineHeight) + 1
+            }),
+          )
+          if (!readable) problems.push(`Home metric placement at ${width} in ${mode} mode`)
+        }
         if (name === 'labels') await p.locator('.label-sheet img').first().waitFor()
         if (name === 'lookup') await p.getByText('Open jar').waitFor()
         if (name === 'production') await p.locator('.report-bars').waitFor()
