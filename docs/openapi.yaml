@@ -1,0 +1,1259 @@
+openapi: 3.1.0
+info: {title: AryaShrooms LabOS, version: 2.0.0, description: 'Internal add-on API. Home Assistant Ingress authenticates
+    the session upstream. Resolve the relative server against the active Ingress page. Do not expose Express directly.
+    See API.md for retry, validation and recovery requirements.'}
+servers:
+- {url: ./api, description: Authenticated Home Assistant add-on session only}
+paths:
+  /health:
+    get:
+      summary: Check API and SQLite availability
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+        default: {$ref: '#/components/responses/Failure'}
+  /batches:
+    get:
+      summary: List batches by creation date or code
+      description: Compact requests default to 50 rows. The original unrestricted response embeds jars and recent
+        logs.
+      parameters:
+      - {$ref: '#/components/parameters/after'}
+      - {$ref: '#/components/parameters/limit'}
+      - {$ref: '#/components/parameters/q'}
+      - {$ref: '#/components/parameters/from'}
+      - {$ref: '#/components/parameters/to'}
+      - {$ref: '#/components/parameters/compact'}
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [active, archived, all]
+      - name: sort
+        in: query
+        schema:
+          type: string
+          enum: [newest, oldest, code]
+      - name: location
+        in: query
+        schema: {type: string, maxLength: 100}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Batch'}
+        default: {$ref: '#/components/responses/Failure'}
+  /batches/{id}:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: Read a batch and its active jars
+      description: Set compact=1 to omit full activity history.
+      parameters:
+      - {$ref: '#/components/parameters/compact'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Batch'}
+        default: {$ref: '#/components/responses/Failure'}
+    patch:
+      summary: Update a batch using its current version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BatchPatch'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Batch'}
+        default: {$ref: '#/components/responses/Failure'}
+  /culture-flasks:
+    get:
+      summary: List inventory in code order
+      description: Set compact=1 to omit history. An empty inventory is initialized on first read.
+      parameters:
+      - {$ref: '#/components/parameters/compact'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Flask'}
+        default: {$ref: '#/components/responses/Failure'}
+  /activities:
+    get:
+      summary: Read up to 100 active or trashed events
+      parameters:
+      - {$ref: '#/components/parameters/after'}
+      - {$ref: '#/components/parameters/limit'}
+      - {$ref: '#/components/parameters/q'}
+      - {$ref: '#/components/parameters/from'}
+      - {$ref: '#/components/parameters/to'}
+      - {$ref: '#/components/parameters/batchId'}
+      - name: id
+        in: query
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - name: jarId
+        in: query
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - name: flaskId
+        in: query
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - name: equipmentId
+        in: query
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - name: clientRequestId
+        in: query
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - name: process
+        in: query
+        schema: {type: string, maxLength: 120, minLength: 1}
+      - name: deleted
+        in: query
+        schema:
+          type: string
+          enum: ['0', '1']
+      - name: incomplete
+        in: query
+        schema:
+          type: string
+          enum: ['0', '1']
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+    post:
+      summary: Record an activity exactly once per request key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewActivity'}
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '200':
+          description: Existing request ID
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Failure'}
+  /activities/{id}:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: Read an active event
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+    patch:
+      summary: Merge changed fields using the current version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Correction'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Change'}
+        default: {$ref: '#/components/responses/Failure'}
+    delete:
+      summary: Move an event to Trash
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Action'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Change'}
+        default: {$ref: '#/components/responses/Failure'}
+  /activities/{id}/restore:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    post:
+      summary: Restore a trashed event
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Action'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Change'}
+        default: {$ref: '#/components/responses/Failure'}
+  /batches/{id}/audit:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: List changes newest first
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Audit'}
+        default: {$ref: '#/components/responses/Failure'}
+  /activities/{id}/audit:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: List changes newest first
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Audit'}
+        default: {$ref: '#/components/responses/Failure'}
+  /photos:
+    get:
+      summary: Read up to 24 batch photo references
+      parameters:
+      - name: batchId
+        in: query
+        required: true
+        schema: {type: string, maxLength: 200, minLength: 1}
+      - {$ref: '#/components/parameters/after'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Photo'}
+        default: {$ref: '#/components/responses/Failure'}
+  /photos/{id}:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: Read stored photo bytes
+      responses:
+        '200':
+          description: Photograph
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+            image/png:
+              schema: {type: string, format: binary}
+            image/webp:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Failure'}
+  /lab-scan:
+    get:
+      summary: Resolve a token, code or legacy mapping
+      parameters:
+      - name: t
+        in: query
+        required: true
+        schema: {type: string, maxLength: 256, minLength: 1}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [kind, record]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [batch]
+                    record: {$ref: '#/components/schemas/Batch'}
+                - type: object
+                  required: [kind, record]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [jar]
+                    record: {$ref: '#/components/schemas/Jar'}
+                - type: object
+                  required: [kind, record]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [flask]
+                    record: {$ref: '#/components/schemas/Flask'}
+                - type: object
+                  required: [kind, record]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [legacy]
+                    record:
+                      type: object
+                      required: [code, token]
+                      properties:
+                        code: {type: string}
+                        token: {type: string}
+                - type: object
+                  required: [kind, activity]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [dish]
+                    activity: {$ref: '#/components/schemas/Activity'}
+                - type: object
+                  required: [kind, equipment]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [equipment]
+                    equipment:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /home-assistant/entities:
+    get:
+      summary: Discover available sensor entities
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, entities]
+                properties:
+                  status:
+                    type: string
+                    enum: [ready, unconfigured]
+                  entities:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, entityId, unit, metric]
+                      properties:
+                        name: {type: string}
+                        entityId: {type: string}
+                        unit:
+                          type: [string, 'null']
+                        metric:
+                          anyOf:
+                          - type: string
+                            enum: [temperature, humidity, co2, lux]
+                          - {type: 'null'}
+        default: {$ref: '#/components/responses/Failure'}
+  /environment:
+    get:
+      summary: Read configured room measurements
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Snapshot'}
+        default: {$ref: '#/components/responses/Failure'}
+  /dashboard:
+    get:
+      summary: Read active counts, recent activity and dry weight within a period
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema: {type: string, format: date-time}
+      - name: to
+        in: query
+        required: true
+        schema: {type: string, format: date-time}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activeBatches, activeJars, dryYieldG, incomplete, recent]
+                properties:
+                  activeBatches: {type: integer}
+                  activeJars: {type: integer}
+                  dryYieldG:
+                    type: [number, 'null']
+                  incomplete: {type: integer}
+                  recent:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, type, activityDateTime]
+                      properties:
+                        id: {type: string}
+                        type: {type: string}
+                        processType:
+                          type: [string, 'null']
+                        operator:
+                          type: [string, 'null']
+                        activityDateTime: {type: string, format: date-time}
+                        batchId:
+                          type: [string, 'null']
+                        batch:
+                          anyOf:
+                          - type: object
+                            required: [id, batchCode]
+                            properties:
+                              id: {type: string}
+                              batchCode: {type: string}
+                          - {type: 'null'}
+                    maxItems: 5
+        default: {$ref: '#/components/responses/Failure'}
+  /reports/cultivation:
+    get:
+      summary: Read filtered totals or stream every matching row
+      parameters:
+      - {$ref: '#/components/parameters/compact'}
+      - {$ref: '#/components/parameters/from'}
+      - {$ref: '#/components/parameters/to'}
+      - name: batchId
+        in: query
+        schema: {type: string, maxLength: 120, minLength: 1}
+      - name: process
+        in: query
+        schema: {type: string, maxLength: 120, minLength: 1}
+      - name: q
+        in: query
+        schema: {type: string, maxLength: 120}
+      - name: timezone
+        in: query
+        schema: {type: string, maxLength: 100}
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum: [overview, production, batches, losses, environment, equipment]
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 9999999}
+      - name: groupPage
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 9999999}
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum: [json, csv, export, print]
+      responses:
+        '200':
+          description: Paged JSON with totals or complete CSV, JSON array or printable HTML
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - {$ref: '#/components/schemas/Report'}
+                - type: array
+                  items: {$ref: '#/components/schemas/Activity'}
+            text/csv:
+              schema: {type: string}
+            text/html:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /workspace:
+    get:
+      summary: Read shared profile, equipment, tasks and versions
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [settings, equipment, reminders, versions]
+                properties:
+                  settings: {$ref: '#/components/schemas/Settings'}
+                  equipment: {$ref: '#/components/schemas/Equipment'}
+                  reminders: {$ref: '#/components/schemas/Reminders'}
+                  versions:
+                    type: object
+                    properties:
+                      settings: {type: string, format: date-time}
+                      equipment: {type: string, format: date-time}
+                      reminders: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /workspace/{key}:
+    put:
+      summary: Replace one complete collection while preserving IDs
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [settings, equipment, reminders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value, version]
+              properties:
+                value:
+                  anyOf:
+                  - {$ref: '#/components/schemas/Settings'}
+                  - {$ref: '#/components/schemas/Equipment'}
+                  - {$ref: '#/components/schemas/Reminders'}
+                version:
+                  type: [string, 'null']
+                  format: date-time
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [value, version]
+                properties:
+                  value:
+                    anyOf:
+                    - {$ref: '#/components/schemas/Settings'}
+                    - {$ref: '#/components/schemas/Equipment'}
+                    - {$ref: '#/components/schemas/Reminders'}
+                  version: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /legacy/preview:
+    post:
+      summary: Check one legacy activity before confirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewActivity'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready, message]
+                properties:
+                  ready: {type: boolean}
+                  message: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /legacy/labels:
+    post:
+      summary: Preview or confirm old label mappings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm, labels]
+              properties:
+                confirm: {type: boolean}
+                labels:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [opaque, code]
+                    properties:
+                      opaque: {type: string, pattern: '^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$'}
+                      code: {type: string, maxLength: 180, pattern: '^.+-J\d{3,}$'}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [code, status]
+                  properties:
+                    code: {type: string}
+                    status: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /backups:
+    get:
+      summary: List local snapshots
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Backup'}
+        default: {$ref: '#/components/responses/Failure'}
+    post:
+      summary: Create and verify a database snapshot
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Backup'}
+        default: {$ref: '#/components/responses/Failure'}
+  /backups/{id}:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: Download a protected local snapshot
+      responses:
+        '200':
+          description: Unencrypted SQLite file
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Failure'}
+  /backups/{id}/preview:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    get:
+      summary: Verify a snapshot and compare identifiers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified, activities, batches, photos, currentActivities, duplicates]
+                properties:
+                  verified: {type: boolean}
+                  activities: {type: integer}
+                  batches: {type: integer}
+                  photos: {type: integer}
+                  currentActivities: {type: integer}
+                  duplicates: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /backups/{id}/restore:
+    parameters:
+    - {$ref: '#/components/parameters/id'}
+    post:
+      summary: Replace operational tables after explicit confirmation
+      description: Preview within 10 minutes. The confirm field must match the backup ID. Pause all clients before
+        restoring.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: {type: string}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rollbackId]
+                properties:
+                  rollbackId: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+components:
+  schemas:
+    Health:
+      type: object
+      required: [ok, status, database]
+      properties:
+        ok: {type: boolean}
+        status:
+          type: string
+          enum: [healthy, unhealthy]
+        database:
+          type: string
+          enum: [connected, unavailable]
+    Jar:
+      type: object
+      required: [id, jarCode, batchId, qrToken]
+      properties:
+        id: {type: string}
+        jarCode: {type: string}
+        batchId: {type: string}
+        sequenceNumber: {type: integer}
+        autoclaveRunId:
+          type: [string, 'null']
+        qrToken: {type: string}
+        status: {type: string}
+        currentLocation:
+          type: [string, 'null']
+        currentStage: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        movedAt:
+          type: [string, 'null']
+          format: date-time
+        deletedAt:
+          type: [string, 'null']
+          format: date-time
+        retiredBy:
+          type: [string, 'null']
+    Batch:
+      type: object
+      required: [id, batchCode, version]
+      properties:
+        id: {type: string}
+        batchCode: {type: string}
+        strain: {type: string}
+        dateCreated: {type: string, format: date-time}
+        currentStage: {type: string}
+        status: {type: string}
+        currentLocation:
+          type: [string, 'null']
+        jarCount: {type: integer}
+        qrToken: {type: string}
+        barcodeValue: {type: string}
+        rack:
+          type: [string, 'null']
+        shelf:
+          type: [string, 'null']
+        version: {type: integer, minimum: 1}
+        notes:
+          type: [string, 'null']
+        autoclaveActivityId:
+          type: [string, 'null']
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        jars:
+          type: array
+          items: {$ref: '#/components/schemas/Jar'}
+        activityLogs:
+          type: array
+          items: {$ref: '#/components/schemas/Activity'}
+    BatchPatch:
+      type: object
+      required: [version]
+      properties:
+        version: {type: integer, minimum: 1}
+        operator: {type: string, maxLength: 120}
+        status:
+          type: string
+          enum: [active, archived]
+        currentLocation:
+          anyOf:
+          - {type: string, maxLength: 100}
+          - {type: 'null'}
+        rack:
+          anyOf:
+          - {type: string, maxLength: 100}
+          - {type: 'null'}
+        shelf:
+          anyOf:
+          - {type: string, maxLength: 100}
+          - {type: 'null'}
+        notes:
+          anyOf:
+          - {type: string, maxLength: 5000}
+          - {type: 'null'}
+      additionalProperties: false
+      anyOf:
+      - required: [status]
+      - required: [currentLocation]
+      - required: [rack]
+      - required: [shelf]
+      - required: [notes]
+    Flask:
+      type: object
+      required: [id, flaskCode]
+      properties:
+        id: {type: string}
+        flaskCode: {type: string}
+        status: {type: string}
+        capacityMl: {type: integer}
+        strain: {type: string}
+        sourceCulture:
+          type: [string, 'null']
+        notes:
+          type: [string, 'null']
+        preparedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        logs:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              action: {type: string}
+              createdAt: {type: string, format: date-time}
+              activity: {$ref: '#/components/schemas/Activity'}
+    SensorInput:
+      type: object
+      required: [roomLocation, metric, entityId]
+      properties:
+        roomLocation: {type: string, maxLength: 80, minLength: 1}
+        metric:
+          type: string
+          enum: [temperature, humidity, co2, lux]
+        entityId: {type: string, maxLength: 200, pattern: '^sensor\.[a-z0-9_]+$'}
+    Snapshot:
+      type: object
+      required: [source]
+      properties:
+        id: {type: string}
+        activityId: {type: string}
+        batchId:
+          type: [string, 'null']
+        capturedAt: {type: string, format: date-time}
+        roomLocation:
+          type: [string, 'null']
+        temperatureC:
+          type: [number, 'null']
+        humidityRh:
+          type: [number, 'null']
+        co2Ppm:
+          type: [number, 'null']
+        lux:
+          type: [number, 'null']
+        temperatureStatus: {type: string}
+        humidityStatus: {type: string}
+        co2Status: {type: string}
+        luxStatus: {type: string}
+        source: {type: string}
+        metadataJson:
+          type: [string, 'null']
+    Photo:
+      type: object
+      required: [id, activityId, originalFilename, createdAt]
+      properties:
+        id: {type: string}
+        activityId: {type: string}
+        batchId:
+          type: [string, 'null']
+        originalFilename: {type: string}
+        mimeType: {type: string}
+        createdAt: {type: string, format: date-time}
+    Activity:
+      type: object
+      required: [id, type, activityDateTime, timestamp, version]
+      properties:
+        id: {type: string}
+        version: {type: integer, minimum: 1}
+        type: {type: string}
+        processType:
+          type: [string, 'null']
+        activityDateTime: {type: string, format: date-time}
+        timestamp: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        deletedAt:
+          type: [string, 'null']
+          format: date-time
+        deletionReason:
+          type: [string, 'null']
+        operator:
+          type: [string, 'null']
+        notes:
+          type: [string, 'null']
+        description: {type: string}
+        detailsJson:
+          type: [string, 'null']
+        clientRequestId:
+          type: [string, 'null']
+        batchId:
+          type: [string, 'null']
+        jarId:
+          type: [string, 'null']
+        jarCount:
+          type: [integer, 'null']
+        batch:
+          anyOf:
+          - type: object
+            required: [id, batchCode]
+            properties:
+              id: {type: string}
+              batchCode: {type: string}
+          - {type: 'null'}
+        jar:
+          anyOf:
+          - type: object
+            required: [jarCode]
+            properties:
+              jarCode: {type: string}
+              id: {type: string}
+          - {type: 'null'}
+        cultureFlaskLog:
+          anyOf:
+          - type: object
+            properties:
+              flaskId: {type: string}
+              action: {type: string}
+              flask:
+                type: object
+                required: [flaskCode]
+                properties:
+                  flaskCode: {type: string}
+                  id: {type: string}
+          - {type: 'null'}
+        photos:
+          type: array
+          items: {$ref: '#/components/schemas/Photo'}
+        sensorSnapshots:
+          type: array
+          items: {$ref: '#/components/schemas/Snapshot'}
+        freshYieldG:
+          type: [number, 'null']
+        dryYieldG:
+          type: [number, 'null']
+        affectedJarCount:
+          type: [number, 'null']
+        jarsCulled:
+          type: [number, 'null']
+        equipmentId:
+          type: [string, 'null']
+    NewActivity:
+      type: object
+      required: [processType, clientRequestId]
+      properties:
+        processType:
+          type: string
+          enum: [Cooling observation, Inoculation, Incubation observation, Harvest, Fill jars with rice, Fill jars
+              with nutritional broth, Petri dish record, Agar record, Culture register, Liquid culture preparation,
+            Liquid culture inoculation, Liquid culture observation, Liquid culture contamination, Liquid culture
+              use, Cleaning / sanitation, Equipment maintenance, Autoclave run, Contamination observation, Dark-room
+              to light-room transfer, Other / custom activity]
+        clientRequestId: {type: string, maxLength: 120, minLength: 8}
+        activityDateTime: {type: string, format: date-time}
+        activityTimeZone: {type: string, maxLength: 100, minLength: 1}
+        operator: {type: string, maxLength: 120}
+        notes: {type: string, maxLength: 5000}
+        detailsJson:
+          oneOf:
+          - type: object
+            propertyNames: {type: string, maxLength: 100}
+            additionalProperties: {type: string, maxLength: 5000}
+          - {type: string, maxLength: 20000}
+        batchId: {type: string, maxLength: 200, minLength: 1}
+        jarIds:
+          type: array
+          items: {type: string, maxLength: 200, minLength: 1}
+          maxItems: 500
+        jarCount:
+          oneOf:
+          - {type: integer, minimum: 0, maximum: 2147483647}
+          - {type: string}
+        cultureFlaskId: {type: string, maxLength: 200, minLength: 1}
+        createJarLabels: {type: boolean}
+        photos:
+          type: array
+          items:
+            type: object
+            required: [name, dataUrl]
+            properties:
+              name: {type: string, maxLength: 255, minLength: 1}
+              dataUrl: {type: string, maxLength: 1400000, pattern: '^data:image/(jpeg|png|webp);base64,'}
+          maxItems: 3
+        sensorInputs:
+          type: array
+          items: {$ref: '#/components/schemas/SensorInput'}
+          maxItems: 24
+      description: Apply conditional validation from API.md and the shared process rules. Use one jar ID. Each image
+        is limited to 1 MiB decoded. A run requires jarCount from 1 to 75.
+    Receipt:
+      type: object
+      required: [activityId, batchId, batchCode, idempotent]
+      properties:
+        activityId: {type: string}
+        batchId:
+          type: [string, 'null']
+        batchCode:
+          type: [string, 'null']
+        autoclaveCycleNumber: {type: integer}
+        idempotent: {type: boolean}
+        googleSyncStatus: {type: string}
+    Action:
+      type: object
+      properties:
+        version: {type: integer, minimum: 1}
+        actor: {type: string, maxLength: 120}
+        operator: {type: string, maxLength: 120}
+        reason: {type: string, maxLength: 500}
+      additionalProperties: false
+    Correction:
+      type: object
+      required: [operator, notes, details]
+      properties:
+        version: {type: integer, minimum: 1}
+        actor: {type: string, maxLength: 120}
+        operator: {type: string, maxLength: 120}
+        reason: {type: string, maxLength: 500}
+        notes: {type: string, maxLength: 5000}
+        details:
+          type: object
+          propertyNames: {type: string, maxLength: 100}
+          additionalProperties: {type: string, maxLength: 5000}
+        jarCount: {type: integer, minimum: 1, maximum: 75}
+      additionalProperties: false
+    Change:
+      type: object
+      required: [id, version]
+      properties:
+        id: {type: string}
+        version: {type: integer, minimum: 1}
+        idempotent: {type: boolean}
+    Audit:
+      type: object
+      required: [id, activityId, batchId, action, operator, reason, beforeJson, afterJson, createdAt]
+      properties:
+        id: {type: string}
+        activityId:
+          type: [string, 'null']
+        batchId:
+          type: [string, 'null']
+        action: {type: string}
+        operator:
+          type: [string, 'null']
+        reason:
+          type: [string, 'null']
+        beforeJson:
+          type: [string, 'null']
+        afterJson:
+          type: [string, 'null']
+        createdAt: {type: string, format: date-time}
+    Summary:
+      type: object
+      required: [activityCount, batchCount, recordedJars, linkedJars, harvestCount, cleaningCount, maintenanceCount,
+        contaminationCount, affectedBatches, observedBatches, activitiesWithReadings, freshYieldG, dryYieldG, harvestsWithFreshWeight,
+        harvestsWithDryWeight, affectedJarCount, jarsCulled, processCounts, rooms, breakdown]
+      properties:
+        activityCount: {type: integer}
+        batchCount: {type: integer}
+        recordedJars:
+          type: [number, 'null']
+        linkedJars: {type: integer}
+        harvestCount: {type: integer}
+        cleaningCount: {type: integer}
+        maintenanceCount: {type: integer}
+        contaminationCount: {type: integer}
+        affectedBatches: {type: integer}
+        observedBatches: {type: integer}
+        activitiesWithReadings: {type: integer}
+        freshYieldG:
+          type: [number, 'null']
+        dryYieldG:
+          type: [number, 'null']
+        harvestsWithFreshWeight: {type: integer}
+        harvestsWithDryWeight: {type: integer}
+        affectedJarCount:
+          type: [number, 'null']
+        jarsCulled:
+          type: [number, 'null']
+        processCounts:
+          type: array
+          items:
+            type: object
+            required: [process, count]
+            properties:
+              process: {type: string}
+              count: {type: integer}
+          maxItems: 5
+        rooms:
+          type: array
+          items:
+            type: object
+            required: [roomLocation, _avg, _count]
+            properties:
+              roomLocation:
+                type: [string, 'null']
+              _avg: {type: object}
+              _count: {type: object}
+        breakdown:
+          type: object
+          required: [page, pages, rows]
+          properties:
+            page: {type: integer}
+            pages: {type: integer}
+            rows:
+              type: array
+              items:
+                type: object
+                required: [id, label, count, dryYieldG, freshYieldG]
+                properties:
+                  id:
+                    type: [string, 'null']
+                  label:
+                    type: [string, 'null']
+                  count: {type: integer}
+                  dryYieldG:
+                    type: [number, 'null']
+                  freshYieldG:
+                    type: [number, 'null']
+              maxItems: 10
+    Report:
+      type: object
+      required: [summary, rows, total, page, pageSize, processes, batches]
+      properties:
+        summary: {$ref: '#/components/schemas/Summary'}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/Activity'}
+          maxItems: 25
+        total: {type: integer}
+        page: {type: integer}
+        pageSize: {type: integer}
+        processes:
+          type: array
+          items: {type: string}
+        batches:
+          type: array
+          items:
+            type: object
+            required: [id, batchCode]
+            properties:
+              id: {type: string}
+              batchCode: {type: string}
+    Settings:
+      type: object
+      required: [company, timezone, rooms, sensors, defaultJarCount, createJarLabels, riceRecipe, nutritionRecipe,
+        riceAmountPerJarG, nutritionVolumePerJarMl]
+      properties:
+        company: {type: string, maxLength: 80, minLength: 1}
+        timezone: {type: string, maxLength: 80, minLength: 1}
+        rooms:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string, maxLength: 80, minLength: 1}
+        sensors:
+          type: array
+          items:
+            allOf:
+            - {$ref: '#/components/schemas/SensorInput'}
+            - type: object
+              properties:
+                min: {type: number}
+                max: {type: number}
+          maxItems: 24
+        defaultJarCount: {type: integer, minimum: 1, maximum: 75}
+        createJarLabels: {type: boolean}
+        riceRecipe: {type: string, maxLength: 2000}
+        nutritionRecipe: {type: string, maxLength: 2000}
+        riceAmountPerJarG: {type: string, maxLength: 20}
+        nutritionVolumePerJarMl: {type: string, maxLength: 20}
+    Equipment:
+      type: array
+      items:
+        type: object
+        required: [id, name, location, notes]
+        properties:
+          id: {type: string, pattern: '^[a-zA-Z0-9_-]{8,80}$'}
+          name: {type: string, maxLength: 80, minLength: 1}
+          location: {type: string, maxLength: 80, minLength: 1}
+          notes: {type: string, maxLength: 2000}
+      maxItems: 1000
+    Reminders:
+      type: array
+      items:
+        type: object
+        required: [id, title, date, done]
+        properties:
+          id: {type: string, pattern: '^[a-zA-Z0-9_-]{8,80}$'}
+          title: {type: string, maxLength: 160, minLength: 1}
+          date: {type: string, format: date}
+          done: {type: boolean}
+      maxItems: 5000
+    Backup:
+      type: object
+      required: [id, bytes, createdAt]
+      properties:
+        id: {type: string}
+        bytes: {type: integer}
+        createdAt: {type: string, format: date-time}
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, maxLength: 200, minLength: 1}
+    after:
+      name: after
+      in: query
+      description: Last returned ID for the same sort and filters
+      schema: {type: string, maxLength: 200, minLength: 1}
+    compact:
+      name: compact
+      in: query
+      schema:
+        type: string
+        enum: ['0', '1']
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100}
+    q:
+      name: q
+      in: query
+      schema: {type: string, maxLength: 200}
+    from:
+      name: from
+      in: query
+      description: Inclusive instant
+      schema: {type: string, format: date-time}
+    to:
+      name: to
+      in: query
+      description: Exclusive instant
+      schema: {type: string, format: date-time}
+    batchId:
+      name: batchId
+      in: query
+      schema: {type: string, maxLength: 200, minLength: 1}
+  responses:
+    Failure:
+      description: Validation, relationship, availability or server error. See API.md for HTTP statuses.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
